@@ -224,18 +224,33 @@ def test_baseline_indexes_localises_and_hints(dataset, tmp_path, session, keys):
     assert np.allclose(again.database, agent.database)
 
 
-def test_the_template_agent_is_a_complete_skeleton():
+def test_my_agent_survives_the_preflight(monkeypatch):
+    """MyAgent on a tiny synthetic map: the pre-flight's random frames find no goal, and
+    the agent must still answer every hook without raising (no attempt is spent)."""
     from pathlib import Path
 
-    from my_agent import MyAgent
-    from vis_nav_sdk import Agent, SimError, preflight
+    import my_agent
+    from nav.gridmap import GridMap
+    from nav.scan import scan
+    from nav.sfm import ExplorationMap
+    from vis_nav_sdk import Agent, preflight
 
-    agent = MyAgent(Path("data/none"))
+    class Describer:
+        def describe(self, image):
+            return np.ones(4, np.float32) / 2
+
+    grid = GridMap(extent=1.0)
+    grid.integrate((0.0, 0.0, 0.0), scan(_image(1)))
+    emap = ExplorationMap(grid, [Path("none.jpg")], np.zeros(1, int), np.zeros((1, 3)), [],
+                          np.ones((1, 4), np.float16) / 2, Describer())
+    monkeypatch.setattr(my_agent.sfm, "build", lambda *a, **k: emap)
+    agent = my_agent.MyAgent(Path("data/none"))
     for hook in ("setup", "act", "finish", "hud", "panel"):
-        assert getattr(MyAgent, hook) is not getattr(Agent, hook), f"{hook} not spelled out"
-    with pytest.raises(SimError, match="pre-flight") as caught:
-        preflight(agent)  # no attempt is spent on an act() that is not written yet
-    assert isinstance(caught.value.__cause__, NotImplementedError)
+        spelled_out = getattr(my_agent.MyAgent, hook) is not getattr(Agent, hook)
+        assert spelled_out, f"{hook} not spelled out"
+    preflight(agent)
+    assert agent.nav.goal is None
+    assert agent.hud() and agent.panel()[0][0].shape[2] == 3
 
 
 def test_dotenv_fills_the_environment_without_overriding_it(tmp_path, monkeypatch):
