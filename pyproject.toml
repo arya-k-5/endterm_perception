@@ -48,6 +48,10 @@ torch = [
   { index = "pytorch-cpu", group = "rl-cpu" },
   { index = "pytorch-cu128", group = "rl-cuda", marker = "sys_platform != 'darwin'" },
 ]
+torchvision = [
+  { index = "pytorch-cpu", group = "rl-cpu" },
+  { index = "pytorch-cu128", group = "rl-cuda", marker = "sys_platform != 'darwin'" },
+]
 
 # `uv sync` installs the core and the `local` group (the simulator in this process, for
 # --local). Reinforcement learning is opted into:
@@ -59,9 +63,10 @@ torch = [
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
 local = ["vis-nav-sim>=0.1.0"]
-rl = [{ include-group = "local" }, "gymnasium>=1.0", "skrl[torch]>=2.1"]
-rl-cpu = [{ include-group = "rl" }, "torch>=2.4"]
-rl-cuda = [{ include-group = "rl" }, "torch>=2.4"]
+# torchvision: the frozen ImageNet ResNet-50 of the target-driven policy (source/rl/zhu/).
+rl = [{ include-group = "local" }, "gymnasium>=1.0", "skrl[torch]>=2.1", "torchvision>=0.19"]
+rl-cpu = [{ include-group = "rl" }, "torch>=2.4", "torchvision>=0.19"]
+rl-cuda = [{ include-group = "rl" }, "torch>=2.4", "torchvision>=0.19"]
 # Learned place recognition (source/train/): DINOv2 via timm, PyPI's torch (CUDA on Linux,
 # CPU/MPS on macOS).   uv sync --group learned
 learned = [{ include-group = "local" }, "torch>=2.4", "timm>=1.0.9"]

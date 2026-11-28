@@ -18,3 +18,8 @@ wheels/
 vis_nav_player.log
 .ruff_cache/
 .pytest_cache/
+
+# Training outputs
+/models/
+/runs/
+/logs/

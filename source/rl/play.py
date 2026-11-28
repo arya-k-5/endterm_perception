@@ -8,6 +8,9 @@ Experimental: drive a trained policy on another local maze, or on the server for
 `ticks` at a time, from the policy `rl/train.py` saved. It has no idea where it is, which
 is exactly the situation on the server. It checks in after `--decisions` decisions; a real
 stopping rule (a place-recognition match to the target, say) is the first thing to add.
+
+Given a policy from rl/train_target.py (the target-driven Siamese policy of Zhu et al. 2017),
+it runs rl/target_agent.py's `TargetDrivenAgent` instead, which learned its own CHECKIN.
 """
 
 from __future__ import annotations
@@ -21,8 +24,9 @@ import cli
 import numpy as np
 import torch
 from env import ACTION_NAMES, ACTIONS, VisNavEnv, observe
-from models import Policy
 from vis_nav_sdk import Action, Agent, Observation, SessionInfo, run
+
+from models import Policy
 
 POLICY = Path("models") / "policy.pt"
 
@@ -68,7 +72,12 @@ def main() -> None:
     parser.add_argument("--ticks", type=int, default=4, help="simulator ticks per decision")
     parser.add_argument("--decisions", type=int, default=500, help="decisions before checking in")
     args = parser.parse_args()
-    agent = RLAgent(args.policy, ticks=args.ticks, decisions=args.decisions)
+    from target_agent import TargetDrivenAgent, is_target_policy
+
+    if is_target_policy(args.policy):
+        agent = TargetDrivenAgent(args.policy)
+    else:
+        agent = RLAgent(args.policy, ticks=args.ticks, decisions=args.decisions)
     run(agent, cli.challenge(args), **cli.run_options(args))
 
 

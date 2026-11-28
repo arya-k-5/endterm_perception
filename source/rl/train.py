@@ -26,12 +26,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # source/, for cli
 
 import torch
 from env import VisNavEnv
-from models import Policy, Value
 from skrl.agents.torch.base import ExperimentCfg
 from skrl.agents.torch.ppo import PPO, PPO_CFG
 from skrl.envs.wrappers.torch import wrap_env
 from skrl.memories.torch import RandomMemory
 from skrl.trainers.torch import SequentialTrainer, SequentialTrainerCfg
+
+from models import Policy, Value
 
 POLICY = Path("models") / "policy.pt"
 
