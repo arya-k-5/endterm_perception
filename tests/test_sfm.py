@@ -94,3 +94,39 @@ def test_graph_fixes_a_slip_and_ignores_a_wrong_closure():
     assert np.median(after) < 0.04
     assert res.closure_weight[-1] < 0.1
     assert np.median(res.closure_weight[:-1]) > 0.8
+
+
+def _corridor_map():
+    """Nodes (0, 0) - (1, 0) - (1, 1) joined by open edges; every other edge a wall."""
+    from sptm.wallmap import WallMap
+
+    shape = (5, 5)
+    lo = np.array([-1, -1])
+    z = [np.zeros(shape) for _ in range(7)]
+    exw, exo, eyw, eyo, exp_, eyp, cp = z
+    exw[:], eyw[:] = 100, 100  # walls everywhere ...
+    for arr_w, arr_o, (i, j) in ((exw, exo, (0, 0)), (eyw, eyo, (1, 0))):  # ... but two edges
+        arr_w[i - lo[0], j - lo[1]], arr_o[i - lo[0], j - lo[1]] = 0, 100
+    cp[:] = 100  # every corner occupied
+    return WallMap(lo, exw, exo, eyw, eyo, exp_, eyp, cp)
+
+
+def test_planner_counts_ticks_like_the_oracle():
+    from sptm import planner
+
+    wm = _corridor_map()
+    pl = planner.plan(wm, np.zeros(3), np.array([0.4, 0.4, np.pi / 2]))
+    assert pl is not None
+    # 0.4 m forward, a quarter turn left, 0.4 m forward: already facing the goal heading
+    want = 0.4 / 0.03 + (np.pi / 2) / 0.06 + 0.4 / 0.03
+    assert abs(pl.ticks - want) < 1e-6, pl.ticks
+    assert pl.cells[0] == (0, 0) and pl.cells[-1] == (2, 2)
+    assert planner.plan(wm, np.zeros(3), np.array([-0.4, 0.0, 0.0])) is None  # walled off
+
+
+def test_split_targets():
+    from sptm import goal
+
+    img = np.concatenate([np.full((240, 320, 3), i, np.uint8) for i in range(4)], axis=1)
+    views = goal.split_targets(img)
+    assert [int(v[0, 0, 0]) for v in views] == [0, 1, 2, 3]

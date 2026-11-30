@@ -44,25 +44,32 @@ class DirectFrame:
     """(n, 3) wall pixels as (forward, left, up) metres in the camera frame."""
     vals: np.ndarray
     """Their intensities."""
+    height: float = g.FY_H / g.FY
+    """Camera height (m): the goal views' camera is lower."""
 
 
-def prepare(image: np.ndarray) -> DirectFrame:
+def prepare(image: np.ndarray, fy_h: float = g.FY_H) -> DirectFrame:
+    """A frame's textured wall pixels with their 3-D points; ``fy_h`` = fy * camera height."""
+    height = fy_h / g.FY
+    top_ratio = (
+        WALL_TOP_RATIO * (g.WALL_HEIGHT_M / height - 1) / (g.WALL_HEIGHT_M / (g.FY_H / g.FY) - 1)
+    )
     gray_full = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
     gray = cv2.resize(gray_full, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_AREA)
     rows = g.floor_rows(image)
     below = rows - g.HORIZON
     valid = (below > g.MIN_ROWS_BELOW_HORIZON) & (rows < g.HEIGHT)
-    z = np.where(valid, g.FY_H / np.maximum(below, 1e-3), np.inf)
+    z = np.where(valid, fy_h / np.maximum(below, 1e-3), np.inf)
     us, vs = [], []
     for u in range(0, g.WIDTH, PIXEL_STEP * 2):
         if not valid[u] or z[u] > MAX_DEPTH_M:
             continue
-        top = g.HORIZON - WALL_TOP_RATIO * below[u]
+        top = g.HORIZON - top_ratio * below[u]
         v = np.arange(int(np.ceil(top)), int(rows[u]) - 1, PIXEL_STEP * 2)
         us.append(np.full(len(v), u))
         vs.append(v)
     if not us:
-        return DirectFrame(gray, np.zeros((0, 3), np.float32), np.zeros(0, np.float32))
+        return DirectFrame(gray, np.zeros((0, 3), np.float32), np.zeros(0, np.float32), height)
     u = np.concatenate(us).astype(np.float32)
     v = np.concatenate(vs).astype(np.float32)
     zz = z[u.astype(int)]
@@ -71,7 +78,7 @@ def prepare(image: np.ndarray) -> DirectFrame:
     # keep textured pixels: flat panels carry no information about motion
     gx = cv2.Sobel(gray_full, cv2.CV_32F, 1, 0)[v.astype(int), u.astype(int)]
     keep = np.abs(gx) > 8
-    return DirectFrame(gray, pts[keep].astype(np.float32), vals[keep].astype(np.float32))
+    return DirectFrame(gray, pts[keep].astype(np.float32), vals[keep].astype(np.float32), height)
 
 
 def cost(a: DirectFrame, b: DirectFrame, dx: float, dth: float) -> float:
@@ -91,7 +98,8 @@ def cost_pose(
     fwd, left = c * qx + s * qy, -s * qx + c * qy
     ok = fwd > 0.03
     u = (g.CX - g.FX * left[ok] / fwd[ok]) * SCALE
-    v = (g.HORIZON - g.FY * a.pts[ok, 2] / fwd[ok]) * SCALE
+    up = a.pts[ok, 2] - (b.height - a.height)  # in B's camera, which may sit higher
+    v = (g.HORIZON - g.FY * up / fwd[ok]) * SCALE
     inside = (u >= 0) & (u < b.gray.shape[1] - 1) & (v >= 0) & (v < b.gray.shape[0] - 1)
     if inside.sum() < min_visible:
         return np.inf

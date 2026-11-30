@@ -108,6 +108,16 @@ def build_map(data_dir: Path, cache_dir: Path | None, jobs: int = 3, rounds: int
     for closures again near the solved poses (slips are gone, so more true pairs are near)."""
     drives = load_drives(data_dir)
     tracks = track_all(drives, cache_dir, jobs)
+    cl_file = Path(cache_dir) / f"closures_v{TRACK_VERSION}_r{rounds}.npz" if cache_dir else None
+    if cl_file is not None and cl_file.exists():
+        z = np.load(cl_file)
+        closures = [
+            C.Closure((int(a0), int(a1)), (int(b0), int(b1)), rel, int(n), float(c))
+            for (a0, a1, b0, b1), rel, n, c in zip(
+                z["nodes"], z["rel"], z["inliers"], z["cost"], strict=True
+            )
+        ]
+        return Map(drives, tracks, closures, posegraph.solve(tracks, closures))
     ver = C.Verifier(lambda d, k: drives[d].image(k))
     poses = [t.poses for t in tracks]
     found: dict = {}
@@ -124,4 +134,13 @@ def build_map(data_dir: Path, cache_dir: Path | None, jobs: int = 3, rounds: int
                 found[(a, b)] = cl
         graph = posegraph.solve(tracks, list(found.values()))
         poses = graph.poses
-    return Map(drives, tracks, list(found.values()), graph)
+    closures = list(found.values())
+    if cl_file is not None:
+        np.savez(
+            cl_file,
+            nodes=np.array([(*c.a, *c.b) for c in closures], int).reshape(-1, 4),
+            rel=np.array([c.rel for c in closures], float).reshape(-1, 3),
+            inliers=np.array([c.inliers for c in closures], int),
+            cost=np.array([c.cost for c in closures], float),
+        )
+    return Map(drives, tracks, closures, graph)

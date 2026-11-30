@@ -35,6 +35,9 @@ LINE_TOL_M = 0.05
 """A wall point must be this close to a lattice line."""
 POST_RADIUS_M = 0.07
 MIN_POST_HITS = 10
+CORNER_BLOCK_HITS = 40
+"""A corner is occupied at this many hits. Mazes 7, 8, 11: occupied corners 56-957 hits (posts
+in open rooms 218-446); free corners next to a panel's end 0-24, in open rooms 0-1."""
 POST_SHARE = 0.1
 """Hits this close to an edge's midpoint, at least MIN_POST_HITS and POST_SHARE of the edge's
 open votes, mark a stub there. Mazes 8 and 11: stubs 392-559 hits, 0.32-0.56 of the open votes;
@@ -51,6 +54,10 @@ class WallMap:
     ey_open: np.ndarray
     ex_post: np.ndarray
     ey_post: np.ndarray
+    corner_post: np.ndarray
+    """Hits near corner (0.4 i + 0.2, 0.4 j + 0.2), where four edges meet. A panel through the
+    corner, or a lone post there, is hit from many views; a free corner is not. A panel can
+    also stop short of a corner, leaving a gap there (see CORNER_BLOCK_HITS)."""
 
     def states(self) -> tuple[np.ndarray, np.ndarray]:
         """Per edge (ex, ey arrays): +1 open, -1 blocked (a wall, or a stub at its midpoint),
@@ -97,7 +104,7 @@ def build(poses: list[np.ndarray], floor_rows: list[np.ndarray]) -> WallMap:
     lo = np.floor(allp.min(0) / CELL).astype(int) - 6
     hi = np.ceil(allp.max(0) / CELL).astype(int) + 6
     shape = tuple(hi - lo + 1)
-    exw, exo, eyw, eyo, exp_, eyp = (np.zeros(shape) for _ in range(6))
+    exw, exo, eyw, eyo, exp_, eyp, cp = (np.zeros(shape) for _ in range(7))
     cols = np.arange(0, g.WIDTH, COLUMN_STEP)
     ray_b = g.bearing(cols.astype(np.float32)).astype(float)
     for pose_d, rows_d in zip(poses, floor_rows, strict=True):
@@ -134,7 +141,7 @@ def build(poses: list[np.ndarray], floor_rows: list[np.ndarray]) -> WallMap:
                 np.round((hy[on_y] - 0.2) / CELL).astype(int),
             )
             # stub votes: hits near an edge's midpoint, (0.4 i + 0.2, 0.4 j) or (0.4 i, 0.4 j + 0.2)
-            for arr, ox, oy in ((exp_, 0.2, 0.0), (eyp, 0.0, 0.2)):
+            for arr, ox, oy in ((exp_, 0.2, 0.0), (eyp, 0.0, 0.2), (cp, 0.2, 0.2)):
                 mi, mj = np.round((hx - ox) / CELL), np.round((hy - oy) / CELL)
                 near = hit & (
                     np.hypot(hx - (mi * CELL + ox), hy - (mj * CELL + oy)) < POST_RADIUS_M
@@ -164,7 +171,7 @@ def build(poses: list[np.ndarray], floor_rows: list[np.ndarray]) -> WallMap:
                             _accumulate(arr, lo, li, oi)
                         else:
                             _accumulate(arr, lo, oi, li)
-    return WallMap(lo, exw, exo, eyw, eyo, exp_, eyp)
+    return WallMap(lo, exw, exo, eyw, eyo, exp_, eyp, cp)
 
 
 def floor_rows_cached(drive, cache_dir: Path | None) -> np.ndarray:

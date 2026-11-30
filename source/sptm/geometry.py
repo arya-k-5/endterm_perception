@@ -27,6 +27,13 @@ FX = FY = 92.0
 CX = 160.0
 HORIZON = 119.75
 FY_H = 19.52
+TARGET_FY_H = 14.87
+"""The goal views come from a lower camera: 0.162 m instead of 0.212 m, same horizon (fitted
+against renders at the goal pose on 6 mazes: 0.36 px residual over 5836 columns). Their walls
+look taller, and their floor-line depths need this scale."""
+WALL_HEIGHT_M = 0.303
+"""Wall panels' height: the top edge is 0.43x as far above the horizon as the floor line is
+below it for the 0.212 m camera."""
 FLOOR_COLOURS = np.array([[232, 232, 232], [219, 179, 155]], np.float32)
 FLOOR_TOLERANCE = 14
 CELL = 0.4
@@ -62,13 +69,14 @@ def floor_rows(image: np.ndarray) -> np.ndarray:
     return (HEIGHT - first).astype(np.float32)
 
 
-def range_scan(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def range_scan(image: np.ndarray, fy_h: float = FY_H) -> tuple[np.ndarray, np.ndarray]:
     """``(points, valid)``: per column, the floor-line point in the camera's ground frame as
-    (x forward, y left) metres, and whether it can be trusted."""
+    (x forward, y left) metres, and whether it can be trusted. ``fy_h``: fy * camera height
+    (TARGET_FY_H for the goal views)."""
     v = floor_rows(image)
     u = np.arange(WIDTH, dtype=np.float32)
     valid = (v > HORIZON + MIN_ROWS_BELOW_HORIZON) & (v < HEIGHT)
-    z = np.where(valid, FY_H / np.maximum(v - HORIZON, 1e-3), np.inf)
+    z = np.where(valid, fy_h / np.maximum(v - HORIZON, 1e-3), np.inf)
     forward = z
     left = np.where(valid, -(u - CX) / FX * np.where(valid, z, 0.0), np.inf)
     return np.stack([forward, left], axis=1), valid
