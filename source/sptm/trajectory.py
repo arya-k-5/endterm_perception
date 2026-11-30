@@ -251,6 +251,9 @@ def frame_candidates(odo: Odometry, fa: Features, fb: Features, da, db, label: s
     agrees (the most precise there). Falls back to features, bearing or label (cost inf)."""
     turn = odo.rotation(fa, fb)
     m = odo.step(fa, fb, label)
+    # the features' turn, even from a motion too slid to be plausible (collisions): it is the
+    # independent check on the photometric candidates' turns
+    support = m.dth if m is not None else turn
     if m is not None and not plausible(m):
         m = None
     prior_turn = turn if turn is not None else (m.dth if m is not None else 0.0)
@@ -281,7 +284,19 @@ def frame_candidates(odo: Odometry, fa: Features, fb: Features, da, db, label: s
         else:
             out.append(((dx, dx * dth / 2, dth), "direct", c))
     if out:
-        return sorted(out, key=lambda t: t[2])
+        out.sort(key=lambda t: t[2])
+        if support is not None and abs(float(wrap(out[0][0][2] - support))) > FEATURE_AGREE_RAD:
+            backed = [
+                c
+                for c in out
+                if abs(float(wrap(c[0][2] - support))) <= FEATURE_AGREE_RAD
+                and c[2] <= CANDIDATE_COST_RATIO * out[0][2]
+            ]
+            if backed:
+                c = backed[0]
+                out.remove(c)
+                out.insert(0, (c[0], c[1] + "+features", c[2]))
+        return out
     if m is not None:
         return [((m.dx, m.dy, m.dth), "odometry", np.inf)]
     prior = LABEL_PRIOR.get(label, (0.0, 0.0, 0.0))
@@ -290,6 +305,11 @@ def frame_candidates(odo: Odometry, fa: Features, fb: Features, da, db, label: s
     return [(prior, "label", np.inf)]
 
 
+FEATURE_AGREE_RAD = np.radians(5)
+"""When the photometrically cheapest turn disagrees with the features' turn by more than this
+and a candidate within CANDIDATE_COST_RATIO agrees, that one is the default. On the 99x99
+maze's three lost steps the features' turn was within 1.3 deg of the truth each time, while
+the cheapest photometric turn was 50-99 deg off."""
 MAX_PENDING_FRAMES = 40
 """How long an ambiguous step may wait for a frame with good wall lines to settle it; then
 the hypothesis whose lines (even weak ones) sat nearest the axes over the wait wins. On the
