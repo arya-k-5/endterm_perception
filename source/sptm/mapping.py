@@ -1,0 +1,127 @@
+"""
+The exploration drives as one map: every frame's pose in the map frame.
+
+1. Each drive is tracked on its own (trajectory.py): direct odometry, headings held on the
+   lattice. Drives start at the spawn, so they share the map frame from frame 0.
+2. Loop closures (closures.py): keyframes whose estimated poses are near each other, in the
+   same drive or another, are matched image to image; verified matches give their relative pose.
+3. A pose graph (posegraph.py) on positions, with the tracked headings held fixed: odometry
+   links between consecutive frames, closure links, robustly weighted so a wrong closure cannot
+   drag the map.
+
+Tracks are cached per drive (they are the slow part: ~20 ms a frame).
+"""
+
+from __future__ import annotations
+
+import json
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import closures as C
+from . import posegraph
+from .trajectory import DriveTrack, track_drive
+
+TRACK_VERSION = 3
+"""Bump when the tracker changes, to invalidate cached tracks."""
+
+
+@dataclass
+class Drive:
+    name: str
+    images: list[Path]
+    labels: list[str]
+
+    def image(self, k: int) -> np.ndarray:
+        return cv2.imread(str(self.images[k]))
+
+
+def load_drives(data_dir: Path) -> list[Drive]:
+    drives = []
+    for traj in sorted(Path(data_dir).glob("traj_*")):
+        recs = json.loads((traj / "data_info.json").read_text())
+        drives.append(
+            Drive(traj.name, [traj / r["image"] for r in recs], [r["action"][0] for r in recs])
+        )
+    return drives
+
+
+def _track(args) -> DriveTrack:
+    drive, limit = args
+    n = min(len(drive.images), limit)
+    images = (drive.image(k) for k in range(n))
+    return track_drive(images, drive.labels[:n])
+
+
+def track_all(
+    drives: list[Drive], cache_dir: Path | None, jobs: int = 3, limit: int = 10**9
+) -> list[DriveTrack]:
+    """Every drive's track, from the cache when it is there."""
+    out: list[DriveTrack | None] = [None] * len(drives)
+    todo = []
+    for i, d in enumerate(drives):
+        f = Path(cache_dir) / f"track_{d.name}_v{TRACK_VERSION}_{limit}.npz" if cache_dir else None
+        if f is not None and f.exists():
+            z = np.load(f, allow_pickle=False)
+            out[i] = DriveTrack(z["poses"], list(z["source"]), z["steps"], z["lattice"])
+        else:
+            todo.append((i, f))
+    if todo:
+        args = [(drives[i], limit) for i, _ in todo]
+        if jobs > 1 and len(todo) > 1:
+            with ProcessPoolExecutor(min(jobs, len(todo))) as pool:
+                results = list(pool.map(_track, args))
+        else:
+            results = [_track(a) for a in args]
+        for (i, f), tr in zip(todo, results, strict=True):
+            out[i] = tr
+            if f is not None:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                np.savez(
+                    f,
+                    poses=tr.poses,
+                    source=np.array(tr.source),
+                    steps=tr.steps,
+                    lattice=tr.lattice,
+                )
+    return out  # type: ignore[return-value]
+
+
+@dataclass
+class Map:
+    drives: list[Drive]
+    tracks: list[DriveTrack]
+    closures: list[C.Closure]
+    graph: posegraph.GraphResult
+
+    @property
+    def poses(self) -> list[np.ndarray]:
+        return self.graph.poses
+
+
+def build_map(data_dir: Path, cache_dir: Path | None, jobs: int = 3, rounds: int = 2) -> Map:
+    """Track the drives, find closures near the tracked poses, solve the graph; then search
+    for closures again near the solved poses (slips are gone, so more true pairs are near)."""
+    drives = load_drives(data_dir)
+    tracks = track_all(drives, cache_dir, jobs)
+    ver = C.Verifier(lambda d, k: drives[d].image(k))
+    poses = [t.poses for t in tracks]
+    found: dict = {}
+    tried: set = set()
+    graph = None
+    for _ in range(rounds):
+        for a, b in C.candidates(poses):
+            if (a, b) in tried:
+                continue
+            tried.add((a, b))
+            prior = C.relative(poses[a[0]][a[1]], poses[b[0]][b[1]])
+            cl = ver.verify(a, b, prior)
+            if cl is not None:
+                found[(a, b)] = cl
+        graph = posegraph.solve(tracks, list(found.values()))
+        poses = graph.poses
+    return Map(drives, tracks, list(found.values()), graph)

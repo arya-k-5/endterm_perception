@@ -70,7 +70,7 @@ def range_scan(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     valid = (v > HORIZON + MIN_ROWS_BELOW_HORIZON) & (v < HEIGHT)
     z = np.where(valid, FY_H / np.maximum(v - HORIZON, 1e-3), np.inf)
     forward = z
-    left = -(u - CX) / FX * z
+    left = np.where(valid, -(u - CX) / FX * np.where(valid, z, 0.0), np.inf)
     return np.stack([forward, left], axis=1), valid
 
 

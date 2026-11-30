@@ -76,9 +76,16 @@ def prepare(image: np.ndarray) -> DirectFrame:
 
 def cost(a: DirectFrame, b: DirectFrame, dx: float, dth: float) -> float:
     """Mean robust photometric error of A's wall pixels seen from B at motion (dx, dth)."""
+    return cost_pose(a, b, dx, dx * dth / 2, dth)  # a differential drive's arc
+
+
+def cost_pose(
+    a: DirectFrame, b: DirectFrame, dx: float, dy: float, dth: float, min_visible: int = MIN_VISIBLE
+) -> float:
+    """Mean robust photometric error of A's wall pixels seen from B at B's pose (dx, dy, dth)
+    in A's frame."""
     if len(a.pts) < MIN_PIXELS:
         return np.inf
-    dy = dx * dth / 2  # a differential drive's arc
     c, s = np.cos(dth), np.sin(dth)
     qx, qy = a.pts[:, 0] - dx, a.pts[:, 1] - dy
     fwd, left = c * qx + s * qy, -s * qx + c * qy
@@ -86,7 +93,7 @@ def cost(a: DirectFrame, b: DirectFrame, dx: float, dth: float) -> float:
     u = (g.CX - g.FX * left[ok] / fwd[ok]) * SCALE
     v = (g.HORIZON - g.FY * a.pts[ok, 2] / fwd[ok]) * SCALE
     inside = (u >= 0) & (u < b.gray.shape[1] - 1) & (v >= 0) & (v < b.gray.shape[0] - 1)
-    if inside.sum() < MIN_VISIBLE:
+    if inside.sum() < min_visible:
         return np.inf
     mu = u[inside].astype(np.float32).reshape(1, -1)
     mv = v[inside].astype(np.float32).reshape(1, -1)
@@ -145,3 +152,35 @@ def align(
     if not np.isfinite(winner[0]):
         return None
     return winner[1], winner[2], winner[0]
+
+
+def refine_pose(
+    a: DirectFrame,
+    b: DirectFrame,
+    x0: tuple[float, float, float],
+    step: tuple[float, float, float] = (0.04, 0.04, 0.06),
+    levels: int = 4,
+    min_visible: int = 150,
+) -> tuple[np.ndarray, float]:
+    """Pose (dx, dy, dth) of B in A near ``x0`` minimising the photometric error: a 3x3x3 grid,
+    re-centred on its best cell until that is the centre, then halved, ``levels`` times."""
+    x = np.array(x0, float)
+    best = cost_pose(a, b, *x, min_visible=min_visible)
+    st = np.array(step, float)
+    for _ in range(levels):
+        for _ in range(6):
+            moved = False
+            for d0 in (-1, 0, 1):
+                for d1 in (-1, 0, 1):
+                    for d2 in (-1, 0, 1):
+                        if d0 == d1 == d2 == 0:
+                            continue
+                        cand = x + st * (d0, d1, d2)
+                        e = cost_pose(a, b, *cand, min_visible=min_visible)
+                        if e < best:
+                            best, xb, moved = e, cand, True
+            if not moved:
+                break
+            x = xb
+        st /= 2
+    return x, float(best)

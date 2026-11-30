@@ -63,9 +63,13 @@ class Snap:
     n_y: int = 0
 
 
-RUN_GAP_M = 0.03
-"""Neighbouring scan points farther apart than this start a new run (an occlusion edge)."""
-LINE_TOL_M = 0.008
+RUN_GAP_PX = 2.0
+"""Neighbouring columns whose floor rows differ by more than this start a new run (an
+occlusion edge)."""
+LINE_TOL_PX = 1.0
+"""Floor rows are whole pixels, so a sloped wall edge is a staircase of flat runs; each run on
+its own would look like a short wall facing the camera. Lines are found in the image, where a
+straight wall edge is straight too, with a tolerance that swallows the staircase."""
 MIN_LINE_POINTS = 8
 MIN_LINE_M = 0.05
 
@@ -80,22 +84,22 @@ class Line:
 
 
 def scan_lines(points: np.ndarray, valid: np.ndarray) -> list[Line]:
-    """Straight wall lines in a range scan: runs of neighbouring points split recursively at
-    the point farthest from the chord (split-and-merge), kept if long and straight enough."""
+    """Straight wall lines in a range scan: runs of neighbouring columns split recursively at
+    the column farthest from the chord in the image (split-and-merge on (column, floor row)),
+    then fitted in the ground frame, kept if long enough."""
     idx = np.flatnonzero(valid & (points[:, 0] < MAX_SCAN_M))
     lines: list[Line] = []
     if len(idx) < MIN_LINE_POINTS:
         return lines
     pts = points[idx]
-    breaks = np.flatnonzero(
-        (np.diff(idx) > 2) | (np.linalg.norm(np.diff(pts, axis=0), axis=1) > RUN_GAP_M)
-    )
+    img = np.stack([idx.astype(float), g.HORIZON + g.FY_H / pts[:, 0]], 1)  # (u, v)
+    breaks = np.flatnonzero((np.diff(idx) > 2) | (np.abs(np.diff(img[:, 1])) > RUN_GAP_PX))
     starts = np.r_[0, breaks + 1]
     ends = np.r_[breaks + 1, len(pts)]
     stack = [(a_, b_) for a_, b_ in zip(starts, ends, strict=True) if b_ - a_ >= MIN_LINE_POINTS]
     while stack:
         a_, b_ = stack.pop()
-        seg = pts[a_:b_]
+        seg = img[a_:b_]
         chord = seg[-1] - seg[0]
         n = np.linalg.norm(chord)
         if n < 1e-6:
@@ -103,18 +107,31 @@ def scan_lines(points: np.ndarray, valid: np.ndarray) -> list[Line]:
         normal = np.array([-chord[1], chord[0]]) / n
         dev = np.abs((seg - seg[0]) @ normal)
         k = int(np.argmax(dev))
-        if dev[k] > LINE_TOL_M and 0 < k < len(seg) - 1:
+        if dev[k] > LINE_TOL_PX and 0 < k < len(seg) - 1:
             if k + 1 >= MIN_LINE_POINTS:
                 stack.append((a_, a_ + k + 1))
             if len(seg) - k >= MIN_LINE_POINTS:
                 stack.append((a_ + k, b_))
             continue
-        centre = seg.mean(axis=0)
-        _, _, vt = np.linalg.svd(seg - centre)
-        d = vt[0]
-        length = float(np.ptp((seg - centre) @ d))
+        # least-squares image line through the staircase, its ends lifted to the ground
+        A = np.column_stack([seg[:, 0], np.ones(len(seg))])
+        (slope, icpt), *_ = np.linalg.lstsq(A, seg[:, 1], rcond=None)
+        u0, u1 = seg[0, 0], seg[-1, 0]
+        ends_g = []
+        for u in (u0, u1):
+            v = slope * u + icpt
+            if v <= g.HORIZON + 0.5:
+                break
+            z = g.FY_H / (v - g.HORIZON)
+            ends_g.append((z, -(u - g.CX) / g.FX * z))
+        if len(ends_g) < 2:
+            continue
+        e0, e1 = np.array(ends_g)
+        d = e1 - e0
+        length = float(np.linalg.norm(d))
         if length >= MIN_LINE_M:
-            lines.append(Line(centre, float(np.arctan2(d[1], d[0])), length, seg))
+            gp = pts[a_:b_]
+            lines.append(Line(gp.mean(axis=0), float(np.arctan2(d[1], d[0])), length, gp))
     return lines
 
 
@@ -157,9 +174,16 @@ def lattice_snap(pose: np.ndarray, points: np.ndarray, valid: np.ndarray) -> Sna
     return snap
 
 
-SNAP_MAX_RAD = np.radians(15)
-"""Odometry drifts a fraction of a degree a frame; a bigger heading snap is a misread scene
-(lines that are not wall faces), not drift."""
+SNAP_SMALL_RAD = np.radians(5)
+"""Odometry drifts a fraction of a degree a frame: a heading correction this small is drift
+and is applied at once."""
+SNAP_PERSIST = 3
+SNAP_PERSIST_FRAMES = 5
+SNAP_PERSIST_RAD = np.radians(2)
+"""A bigger correction is either a misread scene (lines that are not wall faces: one frame) or
+a real error, say from an under-read collision spin (it persists, and consecutive frames agree
+on it because odometry between them is good). It is applied once SNAP_PERSIST frames within
+SNAP_PERSIST_FRAMES agree on it this well."""
 SNAP_MAX_M = 0.12
 SNAP_GAIN_M = 0.5
 
@@ -174,12 +198,12 @@ def plausible(m: Motion) -> bool:
     )
 
 
-def apply_snap(pose: np.ndarray, s: Snap) -> np.ndarray:
+def apply_snap(pose: np.ndarray, s: Snap, big_heading_ok: bool = False) -> np.ndarray:
     """Heading: fully onto the nearest axis when the frame's wall lines agree and the correction
-    is small enough to be drift. Position: half way, ignoring corrections near the 0.2 m aliasing
-    distance (a wrong line or the neighbouring lattice line)."""
+    is drift-sized (or a bigger one has persisted). Position: half way, ignoring corrections
+    near the 0.2 m aliasing distance (a wrong line or the neighbouring lattice line)."""
     x, y, th = pose
-    if s.n_heading and s.heading_ok and abs(s.dth) < SNAP_MAX_RAD:
+    if s.n_heading and s.heading_ok and (abs(s.dth) < SNAP_SMALL_RAD or big_heading_ok):
         th = float(wrap(th + s.dth))
     if s.n_x and abs(s.dx) < SNAP_MAX_M:
         x += SNAP_GAIN_M * s.dx
@@ -192,7 +216,16 @@ def apply_snap(pose: np.ndarray, s: Snap) -> np.ndarray:
 class DriveTrack:
     poses: np.ndarray
     source: list[str] = field(default_factory=list)
-    """Per frame: 'odometry' or 'label' (the motion used to reach it)."""
+    """Per frame: which estimate gave the motion that reached it ('direct', 'turn',
+    'odometry', 'bearing' or 'label')."""
+    steps: np.ndarray | None = None
+    """(n, 3) per frame: the raw motion (dx, dy, dth) from the previous frame, before the
+    lattice snap (frame 0: from the spawn)."""
+    lattice: np.ndarray | None = None
+    """(n, 5) per frame, measured at the pose before its snap: the wall lines' misfit from the
+    lattice in position (dx, dy) and heading (dth), flags (bit 1: x measured, bit 2: y
+    measured, bit 4: heading measured with lines that agree), and the heading correction that
+    was applied."""
 
 
 def frame_motion(odo: Odometry, fa: Features, fb: Features, da, db, label: str) -> tuple:
@@ -234,7 +267,8 @@ def track_drive(
 ) -> DriveTrack:
     """Poses of one drive's frames in the map frame (drives start at the spawn)."""
     odo = odo or Odometry()
-    poses, source = [], []
+    poses, source, steps, lattice = [], [], [], []
+    big: list[tuple[int, float]] = []  # recent drift-exceeding heading corrections
     pose = np.zeros(3)
     prev = None
     for k, image in enumerate(images):
@@ -247,9 +281,25 @@ def track_drive(
             step, src = frame_motion(odo, prev[0], f, prev[1], d, labels[k])
         pose = compose(pose, step)
         source.append(src)
+        steps.append(step)
         if snap:
             pts, valid = g.range_scan(image)
-            pose = apply_snap(pose, lattice_snap(pose, pts, valid))
+            sn = lattice_snap(pose, pts, valid)
+            big_ok = False
+            if sn.heading_ok and abs(sn.dth) >= SNAP_SMALL_RAD:
+                big = [b for b in big if k - b[0] < SNAP_PERSIST_FRAMES] + [(k, sn.dth)]
+                agree = [b for b in big if abs(b[1] - sn.dth) < SNAP_PERSIST_RAD]
+                if len(agree) >= SNAP_PERSIST:
+                    big_ok, big = True, []
+            before = pose[2]
+            pose = apply_snap(pose, sn, big_ok)
+            flags = (sn.n_x > 0) + 2 * (sn.n_y > 0) + 4 * bool(sn.n_heading and sn.heading_ok)
+            lattice.append((sn.dx, sn.dy, flags, sn.dth, float(wrap(pose[2] - before))))
         poses.append(pose.copy())
         prev = (f, d)
-    return DriveTrack(np.array(poses), source)
+    return DriveTrack(
+        np.array(poses),
+        source,
+        np.array(steps, float),
+        np.array(lattice, float).reshape(-1, 5),
+    )
