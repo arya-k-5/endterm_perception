@@ -26,7 +26,7 @@ from . import closures as C
 from . import posegraph
 from .trajectory import DriveTrack, track_drive
 
-TRACK_VERSION = 3
+TRACK_VERSION = 6
 """Bump when the tracker changes, to invalidate cached tracks."""
 
 

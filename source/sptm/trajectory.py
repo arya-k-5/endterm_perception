@@ -179,7 +179,7 @@ SNAP_SMALL_RAD = np.radians(5)
 and is applied at once."""
 SNAP_PERSIST = 3
 SNAP_PERSIST_FRAMES = 5
-SNAP_PERSIST_RAD = np.radians(2)
+SNAP_PERSIST_RAD = np.radians(4)
 """A bigger correction is either a misread scene (lines that are not wall faces: one frame) or
 a real error, say from an under-read collision spin (it persists, and consecutive frames agree
 on it because odometry between them is good). It is applied once SNAP_PERSIST frames within
@@ -228,10 +228,27 @@ class DriveTrack:
     was applied."""
 
 
-def frame_motion(odo: Odometry, fa: Features, fb: Features, da, db, label: str) -> tuple:
-    """Motion from frame A to B: ``((dx, dy, dth), source)``. Direct alignment over the walls'
-    dense depth (direct.py) decides, seeded by the bearing-shift turn, the feature estimate and
-    the label; a pure turn takes the bearing-shift angle, which is the most precise there."""
+COLLISION_RAD = 0.25
+"""Candidate turns larger than this get a free sideways refinement: collisions spin and slide
+the robot, which a differential drive's arc cannot express."""
+CANDIDATE_COST_RATIO = 2.0
+CANDIDATE_AGREE_RAD = np.radians(3)
+LATTICE_FIT_RAD = np.radians(6)
+LATTICE_MISFIT_RAD = np.radians(12)
+"""A candidate is judged wrong only when its lines clearly misfit (more than this); turns that
+differ by a multiple of 90 deg give the same misfit, so rivals within this of one are dropped."""
+"""On the 99x99 maze single steps went 50-80 deg wrong where a repeated texture or a
+collision's slide made a wrong turn photometrically cheaper than the true one (301 vs 494).
+The heading before a step is held on the lattice, so the frame's own wall lines tell which
+candidate turn is right: among candidates within CANDIDATE_COST_RATIO of the cheapest, those
+whose lines then sit within LATTICE_FIT_RAD of an axis win."""
+
+
+def frame_candidates(odo: Odometry, fa: Features, fb: Features, da, db, label: str) -> list:
+    """Candidate motions from frame A to B: ``[((dx, dy, dth), source, cost)]``, cheapest
+    first. Direct alignment over the walls' dense depth (direct.py), seeded by the bearing-shift
+    turn, the feature estimate and the label; a pure turn takes the bearing-shift angle when it
+    agrees (the most precise there). Falls back to features, bearing or label (cost inf)."""
     turn = odo.rotation(fa, fb)
     m = odo.step(fa, fb, label)
     if m is not None and not plausible(m):
@@ -240,22 +257,131 @@ def frame_motion(odo: Odometry, fa: Features, fb: Features, da, db, label: str) 
     starts = [(m.dx, m.dth)] if m is not None else []
     if label == "FORWARD":
         starts.append((LABEL_PRIOR["FORWARD"][0], prior_turn))
-    res = direct.align(da, db, prior_turn, starts=starts)
-    if res is not None:
-        dx, dth, _ = res
+    seeds = direct.align(da, db, prior_turn, starts=starts, all_seeds=True)
+    out = []
+    for dx, dth, c in seeds or []:
+        if not np.isfinite(c):
+            continue
+        if abs(dth) > COLLISION_RAD:
+            x, c2 = direct.refine_pose(
+                da,
+                db,
+                (dx, dx * dth / 2, dth),
+                step=(0.01, 0.01, 0.02),
+                min_visible=direct.MIN_VISIBLE,
+            )
+            if c2 < c and abs(x[1]) <= 0.06:
+                out.append(((float(x[0]), float(x[1]), float(x[2])), "direct", c2))
+                continue
         if abs(dx) < PURE_TURN_M:
-            # a turn on the spot: the bearing shift is the more precise angle, but a repeated
-            # texture can fool its median, so it must agree with the photometric one
             if turn is not None and abs(turn - dth) < TURN_AGREE_RAD:
-                return (0.0, 0.0, turn), "turn"
-            return (0.0, 0.0, dth), "direct"
-        return (dx, dx * dth / 2, dth), "direct"
+                out.append(((0.0, 0.0, turn), "turn", c))
+            else:
+                out.append(((0.0, 0.0, dth), "direct", c))
+        else:
+            out.append(((dx, dx * dth / 2, dth), "direct", c))
+    if out:
+        return sorted(out, key=lambda t: t[2])
     if m is not None:
-        return (m.dx, m.dy, m.dth), "odometry"
+        return [((m.dx, m.dy, m.dth), "odometry", np.inf)]
     prior = LABEL_PRIOR.get(label, (0.0, 0.0, 0.0))
     if turn is not None and abs(turn) <= MAX_STEP_RAD:
-        return (prior[0], 0.0, turn), "bearing"
-    return prior, "label"
+        return [((prior[0], 0.0, turn), "bearing", np.inf)]
+    return [(prior, "label", np.inf)]
+
+
+MAX_PENDING_FRAMES = 40
+"""How long an ambiguous step may wait for a frame with good wall lines to settle it; then
+the hypothesis whose lines (even weak ones) sat nearest the axes over the wait wins. On the
+99x99 maze one collision spin waited 16 frames for good lines, while weak lines read the wrong
+hypothesis 8-17 deg off axis throughout."""
+
+
+def rivals(cands: list) -> list:
+    """Candidates that compete with the cheapest: within CANDIDATE_COST_RATIO of its cost and
+    turning differently."""
+    best = cands[0]
+    q = np.pi / 2
+    out = []
+    for c in cands[1:]:
+        diff = float(wrap(c[0][2] - best[0][2]))
+        mod = abs((diff + q / 2) % q - q / 2)
+        if (
+            c[2] <= CANDIDATE_COST_RATIO * best[2]
+            and abs(diff) > CANDIDATE_AGREE_RAD
+            and mod > LATTICE_MISFIT_RAD
+        ):
+            out.append(c)
+    return out
+
+
+def lattice_fit(pose: np.ndarray, points, valid) -> tuple[int, float | None]:
+    """+1 if the frame's wall lines, seen from ``pose``, agree and sit near an axis, -1 if
+    they agree and clearly do not, 0 if they cannot tell; and their heading misfit, if there
+    are lines at all."""
+    sn = lattice_snap(pose, points, valid)
+    verdict = 0
+    if sn.n_heading and sn.heading_ok:
+        if abs(sn.dth) < LATTICE_FIT_RAD:
+            verdict = 1
+        elif abs(sn.dth) > LATTICE_MISFIT_RAD:
+            verdict = -1
+    return verdict, (abs(sn.dth) if sn.n_heading else None)
+
+
+def _decide(verdicts: list[int], alts: list) -> int | None:
+    """Which hypothesis the lines settle on, or None: the cheapest (0) unless its lines clearly
+    misfit while another's fit, then the cheapest that fits."""
+    if verdicts[0] == 1 or (len(verdicts) > 1 and all(v == -1 for v in verdicts[1:])):
+        return 0
+    good = [i for i, v in enumerate(verdicts) if v == 1]
+    if verdicts[0] == -1 and good:
+        return min(good, key=lambda i: alts[i][2])
+    return None
+
+
+def frame_motion(odo: Odometry, fa: Features, fb: Features, da, db, label: str) -> tuple:
+    """The cheapest candidate motion from A to B: ``((dx, dy, dth), source)``."""
+    step, src, _ = frame_candidates(odo, fa, fb, da, db, label)[0]
+    return step, src
+
+
+def _least_misfit(mis: list[list[float]]) -> int:
+    """The hypothesis whose lines sat nearest the axes (median misfit); the cheapest (0) if
+    there were no lines, or it is as good."""
+    med = [float(np.median(m)) if len(m) >= 3 else np.inf for m in mis]
+    if not np.isfinite(min(med)) or med[0] <= min(med) + np.radians(4):
+        return 0
+    return int(np.argmin(med))
+
+
+class _Chain:
+    """Poses of one drive, frame by frame: compose a step, then hold it on the lattice."""
+
+    def __init__(self, snap: bool) -> None:
+        self.snap = snap
+        self.pose = np.zeros(3)
+        self.big: list[tuple[int, float]] = []  # recent drift-exceeding heading corrections
+        self.poses, self.source, self.steps, self.lattice = [], [], [], []
+
+    def advance(self, k: int, step, src: str, pts, valid) -> None:
+        pose = compose(self.pose, step)
+        self.source.append(src)
+        self.steps.append(step)
+        if self.snap:
+            sn = lattice_snap(pose, pts, valid)
+            big_ok = False
+            if sn.heading_ok and abs(sn.dth) >= SNAP_SMALL_RAD:
+                self.big = [b for b in self.big if k - b[0] < SNAP_PERSIST_FRAMES] + [(k, sn.dth)]
+                agree = [b for b in self.big if abs(b[1] - sn.dth) < SNAP_PERSIST_RAD]
+                if len(agree) >= SNAP_PERSIST:
+                    big_ok, self.big = True, []
+            before = pose[2]
+            pose = apply_snap(pose, sn, big_ok)
+            flags = (sn.n_x > 0) + 2 * (sn.n_y > 0) + 4 * bool(sn.n_heading and sn.heading_ok)
+            self.lattice.append((sn.dx, sn.dy, flags, sn.dth, float(wrap(pose[2] - before))))
+        self.pose = pose
+        self.poses.append(pose.copy())
 
 
 def track_drive(
@@ -265,41 +391,78 @@ def track_drive(
     snap: bool = True,
     features_out: list | None = None,
 ) -> DriveTrack:
-    """Poses of one drive's frames in the map frame (drives start at the spawn)."""
+    """Poses of one drive's frames in the map frame (drives start at the spawn).
+
+    An ambiguous step (rival candidate turns, see LATTICE_FIT_RAD) that its own frame's wall
+    lines cannot settle is carried forward as one hypothesis per candidate, the later steps
+    shared, until a frame's lines fit some hypotheses but not all (or MAX_PENDING_FRAMES pass:
+    then the cheapest); the waiting frames are then replayed on the winner."""
     odo = odo or Odometry()
-    poses, source, steps, lattice = [], [], [], []
-    big: list[tuple[int, float]] = []  # recent drift-exceeding heading corrections
-    pose = np.zeros(3)
+    chain = _Chain(snap)
     prev = None
+    pending = (
+        None  # {"alts": [(step, src, cost)], "hyp": [pose], "frames": [(k, pts, valid, step, src)]}
+    )
+
+    def settle(i: int, how: str) -> None:
+        nonlocal pending
+        frames = pending["frames"]
+        k0, p0, v0, _, _ = frames[0]
+        step, src, _ = pending["alts"][i]
+        chain.advance(k0, step, src + how, p0, v0)
+        for k1, p1, v1, st1, src1 in frames[1:]:
+            chain.advance(k1, st1, src1, p1, v1)
+        pending = None
+
     for k, image in enumerate(images):
         f, d = odo.features(image), direct.prepare(image)
         if features_out is not None:
             features_out.append(f)
-        if prev is None:
-            step, src = LABEL_PRIOR.get(labels[k], (0.0, 0.0, 0.0)), "label"
-        else:
-            step, src = frame_motion(odo, prev[0], f, prev[1], d, labels[k])
-        pose = compose(pose, step)
-        source.append(src)
-        steps.append(step)
+        pts = valid = None
         if snap:
             pts, valid = g.range_scan(image)
-            sn = lattice_snap(pose, pts, valid)
-            big_ok = False
-            if sn.heading_ok and abs(sn.dth) >= SNAP_SMALL_RAD:
-                big = [b for b in big if k - b[0] < SNAP_PERSIST_FRAMES] + [(k, sn.dth)]
-                agree = [b for b in big if abs(b[1] - sn.dth) < SNAP_PERSIST_RAD]
-                if len(agree) >= SNAP_PERSIST:
-                    big_ok, big = True, []
-            before = pose[2]
-            pose = apply_snap(pose, sn, big_ok)
-            flags = (sn.n_x > 0) + 2 * (sn.n_y > 0) + 4 * bool(sn.n_heading and sn.heading_ok)
-            lattice.append((sn.dx, sn.dy, flags, sn.dth, float(wrap(pose[2] - before))))
-        poses.append(pose.copy())
+        if prev is None:
+            cands = [(LABEL_PRIOR.get(labels[k], (0.0, 0.0, 0.0)), "label", np.inf)]
+        else:
+            cands = frame_candidates(odo, prev[0], f, prev[1], d, labels[k])
         prev = (f, d)
+        if pending is not None:
+            step, src, _ = cands[0]
+            pending["frames"].append((k, pts, valid, step, src))
+            pending["hyp"] = [compose(h, step) for h in pending["hyp"]]
+            res = [lattice_fit(h, pts, valid) for h in pending["hyp"]]
+            for i, r in enumerate(res):
+                if r[1] is not None:
+                    pending["mis"][i].append(r[1])
+            i = _decide([r[0] for r in res], pending["alts"])
+            if i is not None:
+                settle(i, "+lattice" if i else "")
+            elif len(pending["frames"]) >= MAX_PENDING_FRAMES:
+                settle(_least_misfit(pending["mis"]), "+weak")
+            continue
+        riv = rivals(cands) if snap and prev is not None else []
+        if not riv:
+            step, src, _ = cands[0]
+            chain.advance(k, step, src, pts, valid)
+            continue
+        alts = [cands[0]] + riv
+        hyp = [compose(chain.pose, a[0]) for a in alts]
+        res = [lattice_fit(h, pts, valid) for h in hyp]
+        i = _decide([r[0] for r in res], alts)
+        if i is not None:
+            chain.advance(k, alts[i][0], alts[i][1] + ("+lattice" if i else ""), pts, valid)
+        else:
+            pending = {
+                "alts": alts,
+                "hyp": hyp,
+                "frames": [(k, pts, valid, None, None)],
+                "mis": [[r[1]] if r[1] is not None else [] for r in res],
+            }
+    if pending is not None:
+        settle(_least_misfit(pending["mis"]), "+weak")
     return DriveTrack(
-        np.array(poses),
-        source,
-        np.array(steps, float),
-        np.array(lattice, float).reshape(-1, 5),
+        np.array(chain.poses),
+        chain.source,
+        np.array(chain.steps, float),
+        np.array(chain.lattice, float).reshape(-1, 5),
     )

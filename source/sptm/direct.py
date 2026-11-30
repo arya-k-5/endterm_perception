@@ -110,10 +110,12 @@ def align(
     turn_tol: float = 0.15,
     dx_range: tuple[float, float] = (-0.02, 0.17),
     starts: list[tuple[float, float]] = (),
-) -> tuple[float, float, float] | None:
+    all_seeds: bool = False,
+):
     """``(dx, dth, cost)`` minimising the photometric error, or None if A has no texture.
     A coarse grid around the prior, then finer grids around its best cell and around each of
-    ``starts`` (other estimates); the lowest cost wins."""
+    ``starts`` (other estimates); the lowest cost wins. With ``all_seeds``, every refined seed
+    as a list of ``(dx, dth, cost)`` instead (prior window, wide search, then the starts)."""
     if len(a.pts) < MIN_PIXELS:
         return None
     best = (np.inf, 0.0, turn)
@@ -134,6 +136,7 @@ def align(
     step_t0 = 2 * turn_tol / 14
     seeds = [best, wide] + [(cost(a, b, x, t), x, t) for x, t in starts]
     winner = (np.inf, 0.0, turn)
+    refined = []
     for seed in seeds:
         cur, step_x, step_t = seed, step_x0, step_t0
         if not np.isfinite(cur[0]):
@@ -147,8 +150,11 @@ def align(
                         cur = (e, dx, dth)
             step_x /= 2
             step_t /= 2
+        refined.append((cur[1], cur[2], cur[0]))
         if cur[0] < winner[0]:
             winner = cur
+    if all_seeds:
+        return refined
     if not np.isfinite(winner[0]):
         return None
     return winner[1], winner[2], winner[0]

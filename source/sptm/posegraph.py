@@ -95,7 +95,9 @@ def solve_headings(tracks: list[DriveTrack], closures: list[Closure]) -> np.ndar
     )
     ob = np.arange(n)
     om = np.concatenate([t.steps[:, 2] for t in tracks])
-    osig = np.concatenate([[SIGMA_TURN.get(s_, np.radians(5)) for s_ in t.source] for t in tracks])
+    osig = np.concatenate(
+        [[SIGMA_TURN.get(s_.split("+")[0], np.radians(5)) for s_ in t.source] for t in tracks]
+    )
     lat = np.concatenate([t.lattice for t in tracks])
     has_l = np.flatnonzero(lat[:, 2].astype(int) & 4)
     # heading where each frame's lines were measured: before its own snap
@@ -173,7 +175,7 @@ def solve(
             rows_a.append(offs[d] + k - 1 if k else -1)
             rows_b.append(offs[d] + k)
             meas.append((c * dx - s * dy, s * dx + c * dy))
-            sig.append(SIGMA_STEP.get(t.source[k], 0.06))
+            sig.append(SIGMA_STEP.get(t.source[k].split("+")[0], 0.06))
     odo_a, odo_b = np.array(rows_a), np.array(rows_b)
     odo_m, odo_w = np.array(meas), 1.0 / np.array(sig) ** 2
 
