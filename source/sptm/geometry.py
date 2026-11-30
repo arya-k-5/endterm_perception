@@ -9,23 +9,24 @@ corridor centres at 0.2 + 0.4 m, walls on multiples of 0.4 m in the simulator's 
 The camera looks horizontally (horizon at row 119.75) with fx = fy = 92 px. Where a wall
 meets the floor at image row v, its depth along the optical axis is
 
-    Z = FY_H / (v - HORIZON),      FY_H = fy * camera height = 19.72  (height ~0.214 m)
+    Z = FY_H / (v - HORIZON),      FY_H = fy * camera height = 19.52  (height ~0.212 m)
 
 so each frame gives a metric range scan, one point per column, from a single image. Measured by
-stepping the camera towards a wall in 2 cm steps (sub-pixel residuals) and checked at random
-poses against ray-casting through the panels: median depth error 0.5 cm, 76% of columns
-within 2 cm (the rest are detection misses: floor-coloured wall texture, grazing panels).
+stepping the camera towards a wall in 2 cm steps (19.72, sub-pixel residuals), then scaled by
+1% so the median depth error at random poses (ray-cast through the panels) is zero; forward
+steps from direct alignment were 0.9% long with 19.72.
 """
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
 WIDTH, HEIGHT = 320, 240
 FX = FY = 92.0
 CX = 160.0
 HORIZON = 119.75
-FY_H = 19.72
+FY_H = 19.52
 FLOOR_COLOURS = np.array([[232, 232, 232], [219, 179, 155]], np.float32)
 FLOOR_TOLERANCE = 14
 CELL = 0.4
@@ -34,14 +35,21 @@ MIN_ROWS_BELOW_HORIZON = 3
 """A floor line closer than this to the horizon is too far (> ~6.6 m) to trust."""
 
 
+FLOOR_GAP_PX = 4
+"""Gaps in the floor up to this tall are filled: JPEG blending where the grey and blue floor
+meet gives colours that match neither, and would read as a phantom wall."""
+
+
 def floor_mask(image: np.ndarray) -> np.ndarray:
-    """Pixels that have one of the floor colours."""
+    """Pixels that have one of the floor colours, with short vertical gaps filled."""
     img = image.astype(np.float32)
     dist = np.min(
         np.stack([np.abs(img - c).max(axis=2) for c in FLOOR_COLOURS]),
         axis=0,
     )
-    return dist < FLOOR_TOLERANCE
+    m = (dist < FLOOR_TOLERANCE).astype(np.uint8)
+    kernel = np.ones((FLOOR_GAP_PX + 1, 1), np.uint8)
+    return cv2.morphologyEx(m, cv2.MORPH_CLOSE, kernel).astype(bool)
 
 
 def floor_rows(image: np.ndarray) -> np.ndarray:

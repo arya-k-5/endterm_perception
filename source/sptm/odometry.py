@@ -27,6 +27,13 @@ RATIO_TEST = 0.8
 RANSAC_ITERS = 200
 INLIER_M = 0.03
 MIN_INLIERS = 6
+FORWARD_RANGE = (-0.02, 0.17)
+"""Forward motion in one frame interval (5 ticks of at most 0.03 m, plus noise)."""
+PRIOR_TURN_TOL = 0.08
+GUIDE_MARGIN_PX = 5.0
+FAR_MARGIN_PX = 14.0
+GUIDED_RATIO = 0.85
+MAX_DESC_DIST = 0.9
 MAX_DEPTH_M = 1.0
 """Ground points farther than this are too coarse for translation (1 px of floor line is ~5%
 of depth at 1 m); they still help the rotation through their bearings."""
@@ -51,6 +58,9 @@ class Features:
     uv: np.ndarray
     desc: np.ndarray
     ground: np.ndarray
+    point: np.ndarray
+    """(forward, left, up) in metres for keypoints on the nearest wall, any depth (nan
+    otherwise): used to predict where a keypoint reappears."""
 
 
 class Odometry:
@@ -65,6 +75,7 @@ class Odometry:
                 np.zeros((0, 2), np.float32),
                 np.zeros((0, 128), np.float32),
                 np.zeros((0, 2), np.float32),
+                np.zeros((0, 3), np.float32),
             )
         des = np.sqrt(des / np.maximum(des.sum(axis=1, keepdims=True), 1e-9)).astype(np.float32)
         uv = np.float32([k.pt for k in kps])
@@ -78,10 +89,79 @@ class Odometry:
             & (uv[:, 1] <= vb)
             & (uv[:, 1] >= g.HORIZON - WALL_TOP_RATIO * below)
         )
-        z = g.FY_H / np.maximum(below, 1e-3)
-        z = np.where(on_near_wall & (z <= MAX_DEPTH_M), z, np.nan)
+        z_any = np.where(on_near_wall, g.FY_H / np.maximum(below, 1e-3), np.nan)
+        left = -(uv[:, 0] - g.CX) / g.FX * z_any
+        up = (g.HORIZON - uv[:, 1]) / g.FY * z_any
+        point = np.stack([z_any, left, up], axis=1).astype(np.float32)
+        z = np.where(z_any <= MAX_DEPTH_M, z_any, np.nan)
         ground = np.stack([z, -(uv[:, 0] - g.CX) / g.FX * z], axis=1).astype(np.float32)
-        return Features(uv, des, ground)
+        return Features(uv, des, ground, point)
+
+    def guided_match(self, a: Features, b: Features, turn: float, turn_tol: float) -> np.ndarray:
+        """Matches restricted to where each keypoint of A can reappear in B: for keypoints with
+        depth, the box spanned by predicting them under turns of ``turn +- turn_tol`` and
+        forward moves of FORWARD_RANGE; for the others, a band around a pure turn. The ratio
+        test runs among the candidates in that box only, so a repeated texture elsewhere in
+        the frame cannot win, and matches must be mutual."""
+        na, nb = len(a.desc), len(b.desc)
+        if na < 2 or nb < 2:
+            return np.zeros((0, 2), int)
+        lo = np.full((na, 2), -np.inf)
+        hi = np.full((na, 2), np.inf)
+        has = np.isfinite(a.point).all(axis=1)
+        if has.any():
+            P = a.point[has].astype(float)
+            us, vs = [], []
+            for th in (turn - turn_tol, turn, turn + turn_tol):
+                for dx in np.linspace(*FORWARD_RANGE, 4):
+                    c, s_ = np.cos(th), np.sin(th)
+                    qx, qy = P[:, 0] - dx, P[:, 1]
+                    fx_, ly = c * qx + s_ * qy, -s_ * qx + c * qy
+                    fx_ = np.maximum(fx_, 0.02)
+                    us.append(g.CX - g.FX * ly / fx_)
+                    vs.append(g.HORIZON - g.FY * P[:, 2] / fx_)
+            us, vs = np.array(us), np.array(vs)
+            lo[has] = np.stack([us.min(0), vs.min(0)], 1) - GUIDE_MARGIN_PX
+            hi[has] = np.stack([us.max(0), vs.max(0)], 1) + GUIDE_MARGIN_PX
+        far = ~has
+        if far.any():
+            ba = g.bearing(a.uv[far, 0])
+            u_hi = g.CX - g.FX * np.tan(ba - turn - turn_tol)
+            u_lo = g.CX - g.FX * np.tan(ba - turn + turn_tol)
+            lo[far] = np.stack([u_lo - FAR_MARGIN_PX, a.uv[far, 1] - FAR_MARGIN_PX], 1)
+            hi[far] = np.stack([u_hi + FAR_MARGIN_PX, a.uv[far, 1] + FAR_MARGIN_PX], 1)
+        inside = (
+            (b.uv[None, :, 0] >= lo[:, None, 0])
+            & (b.uv[None, :, 0] <= hi[:, None, 0])
+            & (b.uv[None, :, 1] >= lo[:, None, 1])
+            & (b.uv[None, :, 1] <= hi[:, None, 1])
+        )
+        d = np.sqrt(
+            np.maximum(
+                (a.desc**2).sum(1)[:, None] + (b.desc**2).sum(1)[None, :] - 2 * a.desc @ b.desc.T, 0
+            )
+        )
+        d = np.where(inside, d, np.inf)
+        best_b = np.argmin(d, axis=1)
+        best = d[np.arange(na), best_b]
+        d2 = d.copy()
+        d2[np.arange(na), best_b] = np.inf
+        second = d2.min(axis=1)
+        ok = np.isfinite(best) & (best < GUIDED_RATIO * second) & (best < MAX_DESC_DIST)
+        best_a = np.argmin(d, axis=0)
+        ok &= best_a[best_b] == np.arange(na)
+        idx = np.flatnonzero(ok)
+        return np.stack([idx, best_b[idx]], 1)
+
+    def step(self, a: Features, b: Features, label: str | None = None) -> Motion | None:
+        """Frame B's pose in frame A: a turn prior (median bearing shift, or the label), then
+        guided matching around it, then the metric fit."""
+        turn = self.rotation(a, b)
+        tol = PRIOR_TURN_TOL
+        if turn is None:
+            turn = {"LEFT": 0.18, "RIGHT": -0.18}.get(label or "", 0.0)
+            tol = 0.25
+        return self.motion(a, b, matches=self.guided_match(a, b, turn, tol))
 
     def match(self, a: Features, b: Features) -> np.ndarray:
         """Ratio-test matches as an (n, 2) array of index pairs."""
@@ -105,11 +185,15 @@ class Odometry:
         return float(np.median(shift))
 
     def motion(
-        self, a: Features, b: Features, rng: np.random.Generator | None = None
+        self,
+        a: Features,
+        b: Features,
+        rng: np.random.Generator | None = None,
+        matches: np.ndarray | None = None,
     ) -> Motion | None:
         """Frame B's pose in frame A, or None if too few metric matches agree."""
         rng = rng or np.random.default_rng(0)
-        m = self.match(a, b)
+        m = self.match(a, b) if matches is None else matches
         if len(m) < MIN_INLIERS:
             return None
         pa, pb = a.ground[m[:, 0]], b.ground[m[:, 1]]

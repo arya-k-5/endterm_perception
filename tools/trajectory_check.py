@@ -60,7 +60,7 @@ def main() -> None:
             print(
                 f"{traj.name} ({len(recs)} frames) snap={'on ' if snap else 'off'}: position err median {np.median(e):.3f} m, "
                 f"max {e.max():.3f} m, final {e[-1]:.3f} m; heading err median {np.median(eth):.1f}, max {eth.max():.1f} deg; "
-                f"fallbacks bearing {tr.source.count('bearing')} label {tr.source.count('label')}; {time.time() - t0:.0f} s",
+                f"sources {dict((k, tr.source.count(k)) for k in sorted(set(tr.source)))}; {time.time() - t0:.0f} s",
                 flush=True,
             )
 

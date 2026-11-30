@@ -20,11 +20,16 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import direct
 from . import geometry as g
 from .odometry import Features, Motion, Odometry
 
+PURE_TURN_M = 0.01
+"""A step that moves less than this is a turn on the spot."""
+TURN_AGREE_RAD = np.radians(2)
 MAX_STEP_M = 0.2
-MAX_STEP_RAD = 0.4
+MAX_STEP_RAD = 1.0
+"""Turns of 5 ticks are at most 0.3 rad, but collisions in the drives spin the robot further."""
 LABEL_PRIOR = {
     "FORWARD": (0.135, 0.0, 0.0),
     "BACKWARD": (-0.135, 0.0, 0.0),
@@ -152,6 +157,9 @@ def lattice_snap(pose: np.ndarray, points: np.ndarray, valid: np.ndarray) -> Sna
     return snap
 
 
+SNAP_MAX_RAD = np.radians(15)
+"""Odometry drifts a fraction of a degree a frame; a bigger heading snap is a misread scene
+(lines that are not wall faces), not drift."""
 SNAP_MAX_M = 0.12
 SNAP_GAIN_M = 0.5
 
@@ -167,11 +175,11 @@ def plausible(m: Motion) -> bool:
 
 
 def apply_snap(pose: np.ndarray, s: Snap) -> np.ndarray:
-    """Heading: fully onto the nearest axis when the frame's wall lines agree (aliasing would
-    need a 45 deg error). Position: half way, ignoring corrections near the 0.2 m aliasing
+    """Heading: fully onto the nearest axis when the frame's wall lines agree and the correction
+    is small enough to be drift. Position: half way, ignoring corrections near the 0.2 m aliasing
     distance (a wrong line or the neighbouring lattice line)."""
     x, y, th = pose
-    if s.n_heading and s.heading_ok:
+    if s.n_heading and s.heading_ok and abs(s.dth) < SNAP_MAX_RAD:
         th = float(wrap(th + s.dth))
     if s.n_x and abs(s.dx) < SNAP_MAX_M:
         x += SNAP_GAIN_M * s.dx
@@ -187,6 +195,36 @@ class DriveTrack:
     """Per frame: 'odometry' or 'label' (the motion used to reach it)."""
 
 
+def frame_motion(odo: Odometry, fa: Features, fb: Features, da, db, label: str) -> tuple:
+    """Motion from frame A to B: ``((dx, dy, dth), source)``. Direct alignment over the walls'
+    dense depth (direct.py) decides, seeded by the bearing-shift turn, the feature estimate and
+    the label; a pure turn takes the bearing-shift angle, which is the most precise there."""
+    turn = odo.rotation(fa, fb)
+    m = odo.step(fa, fb, label)
+    if m is not None and not plausible(m):
+        m = None
+    prior_turn = turn if turn is not None else (m.dth if m is not None else 0.0)
+    starts = [(m.dx, m.dth)] if m is not None else []
+    if label == "FORWARD":
+        starts.append((LABEL_PRIOR["FORWARD"][0], prior_turn))
+    res = direct.align(da, db, prior_turn, starts=starts)
+    if res is not None:
+        dx, dth, _ = res
+        if abs(dx) < PURE_TURN_M:
+            # a turn on the spot: the bearing shift is the more precise angle, but a repeated
+            # texture can fool its median, so it must agree with the photometric one
+            if turn is not None and abs(turn - dth) < TURN_AGREE_RAD:
+                return (0.0, 0.0, turn), "turn"
+            return (0.0, 0.0, dth), "direct"
+        return (dx, dx * dth / 2, dth), "direct"
+    if m is not None:
+        return (m.dx, m.dy, m.dth), "odometry"
+    prior = LABEL_PRIOR.get(label, (0.0, 0.0, 0.0))
+    if turn is not None and abs(turn) <= MAX_STEP_RAD:
+        return (prior[0], 0.0, turn), "bearing"
+    return prior, "label"
+
+
 def track_drive(
     images,
     labels: list[str],
@@ -198,29 +236,20 @@ def track_drive(
     odo = odo or Odometry()
     poses, source = [], []
     pose = np.zeros(3)
-    prev: Features | None = None
+    prev = None
     for k, image in enumerate(images):
-        f = odo.features(image)
+        f, d = odo.features(image), direct.prepare(image)
         if features_out is not None:
             features_out.append(f)
-        m = odo.motion(prev, f) if prev is not None else None
-        if m is not None and not plausible(m):
-            m = None
-        if m is not None:
-            pose = compose(pose, m)
-            source.append("odometry")
+        if prev is None:
+            step, src = LABEL_PRIOR.get(labels[k], (0.0, 0.0, 0.0)), "label"
         else:
-            prior = LABEL_PRIOR.get(labels[k], (0.0, 0.0, 0.0))
-            turn = odo.rotation(prev, f) if prev is not None else None
-            if turn is not None and abs(turn) <= MAX_STEP_RAD:
-                pose = compose(pose, (prior[0], 0.0, turn))
-                source.append("bearing")
-            else:
-                pose = compose(pose, prior)
-                source.append("label")
+            step, src = frame_motion(odo, prev[0], f, prev[1], d, labels[k])
+        pose = compose(pose, step)
+        source.append(src)
         if snap:
             pts, valid = g.range_scan(image)
             pose = apply_snap(pose, lattice_snap(pose, pts, valid))
         poses.append(pose.copy())
-        prev = f
+        prev = (f, d)
     return DriveTrack(np.array(poses), source)

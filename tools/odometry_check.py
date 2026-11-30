@@ -53,7 +53,7 @@ def main() -> None:
             )
             if prev is not None:
                 n += 1
-                m = odo.motion(prev[1], f)
+                m = odo.step(prev[1], f, recs[k]["action"][0])
                 t = true_motion(poses[prev[0]], poses[k])
                 if m is None:
                     misses += 1
