@@ -48,10 +48,15 @@ BEAM_MAX_M = 3.0
 BEAM_SIGMA_M = 0.03
 BEAM_SIGMA_REL = 0.06
 TRACE_STEPS = 40
-FRAME_SEARCH_M = 0.6
+FRAME_SEARCH_M = 0.3
 FRAME_SEARCH_RAD = np.radians(35)
 FRAMES_PER_VIEW = 6
 MAX_ALIGN_COST = 400.0
+MAX_SHIFT_M = 0.05
+MAX_SHIFT_RAD = np.radians(3)
+"""How far the photometric check may move a view from where the candidate predicts it. Free to
+wander (up to ~20 cm), a view of a wrong place found a look-alike texture in a frame 0.6 m away
+and won (maze 27)."""
 TIE_RATIO = 1.3
 """Appearance chooses among the geometric candidates; within this ratio of the best appearance
 cost the better geometric fit wins. The pose itself is the geometric fit: scan-to-wall matching
@@ -283,8 +288,8 @@ def geometric_candidates(scan: Scan, wf: WallField, map_poses: np.ndarray) -> li
 def appearance_check(
     cands: list[Candidate], views: list[np.ndarray], map_poses: np.ndarray, nodes, image_of
 ) -> None:
-    """Each candidate's appearance cost (the mean of its two best views' photometric alignment
-    to the map frames nearest the view's predicted pose) and its refined pose."""
+    """Each candidate's appearance cost (its best view's photometric alignment to the map frames
+    within FRAME_SEARCH_M of the view's predicted pose) and its refined pose."""
     dv = [direct.prepare(v, g.TARGET_FY_H) for v in views]
     tree = cKDTree(map_poses[:, :2])
     cache: dict = {}
@@ -309,8 +314,15 @@ def appearance_check(
                     cache[j] = direct.prepare(image_of(*nodes[j]))
                 rel = relative(vp, map_poses[j])  # the frame's pose in the view's frame
                 x, c = direct.refine_pose(
-                    dv[i], cache[j], rel, step=(0.03, 0.03, 0.05), min_visible=150
+                    dv[i], cache[j], rel, step=(0.01, 0.01, 0.02), levels=3, min_visible=150
                 )
+                # the candidate's pose is already precise (mm, from the walls): an alignment
+                # that has to wander to match is another place's look-alike texture
+                if (
+                    np.hypot(*(x[:2] - rel[:2])) > MAX_SHIFT_M
+                    or abs(wrap(x[2] - rel[2])) > MAX_SHIFT_RAD
+                ):
+                    continue
                 if np.isfinite(c) and (best is None or c < best[0]):
                     best = (c, x, j)
             if best is None:
@@ -323,10 +335,11 @@ def appearance_check(
                     np.array([vpose[0], vpose[1], float(wrap(vpose[2] - i * np.pi / 2))])
                 )
         cd.views_matched = len(costs)
-        # the two best views: one view that matches strongly (cost ~50) identifies the place,
-        # while the others may only have map frames 0.3-0.5 m off (costs ~300, like a wrong
-        # place's); the median hid that on the 99x99 maze
-        cd.appearance = float(np.mean(sorted(costs)[:2])) if costs else np.inf
+        # the best view: photometric cost only compares like with like when the map frame is
+        # close to the view (FRAME_SEARCH_M); the true place's views with only farther frames
+        # cost 750-1100 (maze 27), more than a wrong place's look-alikes, so views without a
+        # close frame are left out rather than averaged in
+        cd.appearance = float(min(costs)) if costs else np.inf
         if refined:
             R = np.array(refined)
             cd.refined = np.array(
