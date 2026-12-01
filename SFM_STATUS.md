@@ -43,11 +43,12 @@ Maps are cached in `cache/<maze>/sfm/` (31x31: ~1.5 min to build the first time;
 | set | reached | points | SPL | bumps / reversals / revisits |
 |---|---|---|---|---|
 | 31x31 seeds 7, 8, 11, 20-30 | 14/14 | 10.00 mean (all 10/10) | 0.982 | 0 / 0 / 0 |
-| course reference (baseline) | 10/14 | 6.57 | 0.644 | |
-| best ladder agent (v7) | 6/14 | 2.07 | 0.084 | |
+| 99x99 seeds 1, 2 | 2/2 | 10.00 (both 10/10) | 0.976 | 0 / 0 / 0 |
+| course reference (baseline), 31x31 | 10/14 | 6.57 | 0.644 | |
+| best ladder agent (v7), 31x31 | 6/14 | 2.07 | 0.084 | |
 
-99x99 (seeds 1, 2): map median 7 mm, wall maps near exact, goal within 2 cm, plans within 1% of
-the oracle; driving there was being evaluated when this was written (`runs/eval_sptm_99.log`).
+On 99x99: goal within 2 mm and 0.3 deg, ticks 1478 / 1434 and 1195 / 1174 against the oracle,
+tracking 6 mm median; seed 2 was never used for tuning.
 
 ## Open issues for tomorrow
 
