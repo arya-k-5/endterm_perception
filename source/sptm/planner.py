@@ -79,7 +79,8 @@ class Plan:
         c = np.array(self.cells, float) * STEP_M
         keep = [0]
         for k in range(1, len(c) - 1):
-            if np.cross(c[k] - c[k - 1], c[k + 1] - c[k]) != 0:
+            a, b = c[k] - c[k - 1], c[k + 1] - c[k]
+            if a[0] * b[1] - a[1] * b[0] != 0:  # the route turns here
                 keep.append(k)
         pts = list(c[keep]) + [self.goal[:2]]
         return np.array(pts)

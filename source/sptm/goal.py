@@ -265,14 +265,17 @@ def geometric_candidates(scan: Scan, wf: WallField, map_poses: np.ndarray) -> li
         cd.beam = cd.geometric
         best = (wf.score(_to_map(cd.pose, pts)), cd.pose)
         for step, hstep in ((0.02, 1.0), (0.01, 1.0), (0.005, 0.5), (0.0025, 0.25)):
-            x0 = best[1]
-            for dx in (-step, 0, step):
-                for dy in (-step, 0, step):
-                    for dh in (-np.radians(hstep), 0, np.radians(hstep)):
-                        q = x0 + (dx, dy, dh)
-                        sc = wf.score(_to_map(q, pts))
-                        if sc > best[0]:
-                            best = (sc, q)
+            for _ in range(6):  # re-centre until the grid's centre is best
+                x0, moved = best[1], False
+                for dx in (-step, 0, step):
+                    for dy in (-step, 0, step):
+                        for dh in (-np.radians(hstep), 0, np.radians(hstep)):
+                            q = x0 + (dx, dy, dh)
+                            sc = wf.score(_to_map(q, pts))
+                            if sc > best[0] + 1e-9:
+                                best, moved = (sc, q), True
+                if not moved:
+                    break
         cd.geometric, cd.pose = best
     return top
 

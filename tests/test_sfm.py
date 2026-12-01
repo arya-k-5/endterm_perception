@@ -130,3 +130,35 @@ def test_split_targets():
     img = np.concatenate([np.full((240, 320, 3), i, np.uint8) for i in range(4)], axis=1)
     views = goal.split_targets(img)
     assert [int(v[0, 0, 0]) for v in views] == [0, 1, 2, 3]
+
+
+def test_controller_follows_route_without_reversals():
+    from sptm.controller import Controller
+
+    rng = np.random.default_rng(1)
+    waypoints = np.array([[0.4, 0.0], [0.4, 0.8], [1.2, 0.8]])
+    goal = np.array([1.2, 0.8, np.pi])
+    pose = np.zeros(3)
+    ctl = Controller(waypoints, goal, pose)
+    ticks, labels = 0, []
+    for _ in range(400):
+        cmd = ctl.decide(pose)
+        if cmd.label == "CHECKIN":
+            break
+        labels.append(cmd.label)
+        for _ in range(cmd.ticks):  # the simulator's noise, per tick
+            if cmd.label == "FORWARD":
+                d = 0.03 * (1 + rng.normal(0, 0.3))
+                pose = pose + [d * np.cos(pose[2]), d * np.sin(pose[2]), 0]
+            else:
+                pose[2] += (0.06 if cmd.label == "LEFT" else -0.06) * (1 + rng.normal(0, 0.1))
+        ticks += cmd.ticks
+    assert cmd.label == "CHECKIN"
+    assert np.hypot(*(pose[:2] - goal[:2])) < 0.05
+    assert abs(float(wrap(pose[2] - goal[2]))) < np.radians(6)
+    pairs = list(zip(labels, labels[1:], strict=False))
+    assert ("LEFT", "RIGHT") not in pairs and ("RIGHT", "LEFT") not in pairs
+    assert "BACKWARD" not in labels
+    # 2.0 m, then left 90, right 90 and a half turn to face the goal heading
+    planned = (0.4 + 0.8 + 0.8) / 0.03 + (np.pi / 2 + np.pi / 2 + np.pi) / 0.06
+    assert ticks <= 1.05 * planned, (ticks, planned)

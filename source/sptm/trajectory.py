@@ -72,6 +72,11 @@ its own would look like a short wall facing the camera. Lines are found in the i
 straight wall edge is straight too, with a tolerance that swallows the staircase."""
 MIN_LINE_POINTS = 8
 MIN_LINE_M = 0.05
+FLAT_MIN_COLUMNS = 30
+"""A line within one or two pixel rows has no measurable slope unless it is wide: gaps in the
+floor line break a sloped wall's staircase into flat pieces 8-15 columns wide, each of which
+would read as a wall facing the camera (on maze 22's goal views they outweighed the real walls).
+A real head-on wall spans 37 px at 1 m, more when nearer."""
 
 
 @dataclass
@@ -112,6 +117,8 @@ def scan_lines(points: np.ndarray, valid: np.ndarray) -> list[Line]:
                 stack.append((a_, a_ + k + 1))
             if len(seg) - k >= MIN_LINE_POINTS:
                 stack.append((a_ + k, b_))
+            continue
+        if np.ptp(seg[:, 1]) <= 1.0 and np.ptp(seg[:, 0]) < FLAT_MIN_COLUMNS:
             continue
         # least-squares image line through the staircase, its ends lifted to the ground
         A = np.column_stack([seg[:, 0], np.ones(len(seg))])
@@ -283,6 +290,13 @@ def frame_candidates(odo: Odometry, fa: Features, fb: Features, da, db, label: s
                 out.append(((0.0, 0.0, dth), "direct", c))
         else:
             out.append(((dx, dx * dth / 2, dth), "direct", c))
+    # a frame labelled LEFT or RIGHT turned that way: only the up to 4 other ticks of a mixed
+    # frame interval can turn back (and turning on the spot cannot collide)
+    bound = LABEL_WRONG_WAY_RAD
+    if label == "LEFT":
+        out = [c for c in out if c[0][2] >= -bound] or out
+    elif label == "RIGHT":
+        out = [c for c in out if c[0][2] <= bound] or out
     if out:
         out.sort(key=lambda t: t[2])
         if support is not None and abs(float(wrap(out[0][0][2] - support))) > FEATURE_AGREE_RAD:
@@ -305,6 +319,9 @@ def frame_candidates(odo: Odometry, fa: Features, fb: Features, da, db, label: s
     return [(prior, "label", np.inf)]
 
 
+LABEL_WRONG_WAY_RAD = 0.25
+"""A LEFT or RIGHT frame's turn may go the other way by at most this (4 ticks of 0.06 rad): on
+maze 29 a RIGHT turn of -17 deg was read as +56 deg."""
 FEATURE_AGREE_RAD = np.radians(5)
 """When the photometrically cheapest turn disagrees with the features' turn by more than this
 and a candidate within CANDIDATE_COST_RATIO agrees, that one is the default. On the 99x99
