@@ -25,17 +25,19 @@ PY=$(command -v python3 || true)
 [ -n "$PY" ] || { echo "need python3 (or uv) to unpack micromamba" >&2; exit 1; }
 
 # 1. driver libraries
-if ! ls "$DRV"/libcuda.so.* >/dev/null 2>&1; then
+if [ ! -e "$DRV/.complete" ]; then  # a marker, so an interrupted unpack is redone
     url=https://us.download.nvidia.com/XFree86/Linux-x86_64/$VER/NVIDIA-Linux-x86_64-$VER.run
     echo "downloading $url (~450 MB)"
     curl -fL --retry 3 -o "$ROOT/driver.run" "$url"
     rm -rf "$DRV"
     sh "$ROOT/driver.run" --extract-only --target "$DRV"
     rm -f "$ROOT/driver.run"
+    touch "$DRV/.complete"
 fi
 
 # 2. Vulkan loader + X11 libraries
 if [ ! -x "$ROOT/micromamba" ]; then
+    rm -f "$ROOT/micromamba"
     curl -fsSL -o "$ROOT/micromamba.tar.bz2" https://micro.mamba.pm/api/micromamba/linux-64/latest
     "$PY" - "$ROOT" <<'EOF'
 import sys, tarfile, os
@@ -48,9 +50,11 @@ EOF
     rm -f "$ROOT/micromamba.tar.bz2"
     chmod +x "$ROOT/micromamba"
 fi
-if [ ! -e "$ROOT/vkenv/lib/libvulkan.so.1" ]; then
+if [ ! -e "$ROOT/vkenv/.complete" ]; then
+    rm -rf "$ROOT/vkenv"
     MAMBA_ROOT_PREFIX=$ROOT/mamba "$ROOT/micromamba" create -y -q -p "$ROOT/vkenv" \
         -c conda-forge libvulkan-loader xorg-libx11 xorg-libxext libglvnd
+    touch "$ROOT/vkenv/.complete"
 fi
 
 # 3. one library folder, the ICD file, the environment
