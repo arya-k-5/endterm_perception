@@ -29,6 +29,11 @@ MINUTES=${MINUTES:-1350}          # stop training here (22.5 h) to leave time fo
 # ResNet-50 weights come from the torch cache, prefetched on the login node (see README).
 export TORCH_HOME=${TORCH_HOME:-${SCRATCH:-$HOME}/.cache/torch}
 export PYTHONUNBUFFERED=1
+# uv from ~/.local/bin (installed once if missing), and uv's own portable Python rather than
+# the system one: an environment built inside an Open OnDemand container then still works here.
+export PATH="$HOME/.local/bin:$PATH"
+export UV_PYTHON_PREFERENCE=only-managed
+command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 
 uv sync --group rl-cuda --frozen
 nvidia-smi || true
