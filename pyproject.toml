@@ -18,7 +18,11 @@ package = false
 # the box, and a plain `uv sync` does not remove it again. The rl groups are opted into.
 default-groups = ["dev", "local"]
 # One torch at a time: rl-cpu and rl-cuda pick different builds of it.
-conflicts = [[{ group = "rl-cpu" }, { group = "rl-cuda" }]]
+conflicts = [
+  [{ group = "rl-cpu" }, { group = "rl-cuda" }],
+  [{ group = "learned" }, { group = "learned-cuda" }],
+  [{ group = "rl-cpu" }, { group = "learned-cuda" }],
+]
 
 # The SDK comes from the course site's own package index, not PyPI. To pick up a new
 # release:  uv lock --upgrade-package vis-nav-sdk && uv sync
@@ -46,6 +50,10 @@ vis-nav-sim = { index = "vis-nav" }
 torch = [
   { index = "pytorch-cpu", group = "rl-cpu" },
   { index = "pytorch-cu128", group = "rl-cuda", marker = "sys_platform != 'darwin'" },
+  { index = "pytorch-cu128", group = "learned-cuda", marker = "sys_platform != 'darwin'" },
+]
+torchvision = [
+  { index = "pytorch-cu128", group = "learned-cuda", marker = "sys_platform != 'darwin'" },
 ]
 
 # `uv sync` installs the core and the `local` group (the simulator in this process, for
@@ -61,6 +69,12 @@ local = ["vis-nav-sim>=0.1.0"]
 rl = [{ include-group = "local" }, "gymnasium>=1.0", "skrl[torch]>=2.1"]
 rl-cpu = [{ include-group = "rl" }, "torch>=2.4"]
 rl-cuda = [{ include-group = "rl" }, "torch>=2.4"]
+# Learned place recognition (source/train/, scripts/hpc/PLACE_TRAINING.md): DINOv2 via timm.
+#   uv sync --group learned        PyPI's torch: CPU/MPS on macOS; on Linux a CUDA 13 build,
+#                                  which needs NVIDIA driver >= 580
+#   uv sync --group learned-cuda   the CUDA 12.8 build, for older cluster drivers (the HPC job)
+learned = [{ include-group = "local" }, "torch>=2.4", "timm>=1.0.9"]
+learned-cuda = [{ include-group = "local" }, "torch>=2.4", "torchvision>=0.19", "timm>=1.0.9"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
