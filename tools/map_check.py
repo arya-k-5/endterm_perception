@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "source"))
 sys.path.insert(0, str(ROOT / "tools"))
 
 from sptm import closures as C  # noqa: E402
+from sptm.features import cache_name  # noqa: E402
 from sptm.mapping import build_map  # noqa: E402
 from sptm.trajectory import wrap  # noqa: E402
 from trajectory_check import truth_in_map  # noqa: E402
@@ -38,7 +39,7 @@ def main() -> None:
     p.add_argument("--rounds", type=int, default=2)
     args = p.parse_args()
     t0 = time.time()
-    m = build_map(ROOT / "data" / args.maze, ROOT / "cache" / args.maze / "sfm", rounds=args.rounds)
+    m = build_map(ROOT / "data" / args.maze, ROOT / "cache" / args.maze / cache_name(), rounds=args.rounds)
     build = time.time() - t0
     truth = truth_in_map(args.maze)
     tp = [truth[d.name] for d in m.drives]

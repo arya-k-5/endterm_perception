@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "source"))
 
 from sptm import closures as C  # noqa: E402
 from sptm import goal, planner, wallmap  # noqa: E402
+from sptm.features import cache_name  # noqa: E402
 from sptm.mapping import build_map  # noqa: E402
 from sptm.trajectory import wrap  # noqa: E402
 
@@ -36,7 +37,7 @@ def main() -> None:
     p.add_argument("--label", default=None, help="name to print instead of the maze id")
     args = p.parse_args()
     name = args.label or args.maze
-    cache = ROOT / "cache" / args.maze / "sfm"
+    cache = ROOT / "cache" / args.maze / cache_name()
     t0 = time.time()
     m = build_map(ROOT / "data" / args.maze, cache)
     frames = sum(len(t.poses) for t in m.tracks)

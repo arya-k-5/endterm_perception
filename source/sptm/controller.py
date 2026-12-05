@@ -34,6 +34,14 @@ WAYPOINT_M = 0.015
 NO_STEER_M = 0.10
 """Within this of a waypoint, keep the heading and finish the distance."""
 GOAL_HEADING_TOL = np.radians(4)
+AHEAD_RAD = np.radians(45)
+"""Within NO_STEER_M of a waypoint that is more than this off the heading, it counts as reached:
+driving on would move sideways or away."""
+REARRIVE_M = 0.08
+"""Once arrived, the final phase holds unless the estimate moves this far from the goal."""
+FINAL_REVERSE_RAD = np.radians(8)
+"""At the goal a turn may reverse the last one if the heading error exceeds this (a tick's
+overshoot leaves ~2 deg; the rubric pays fully within 10 deg)."""
 
 
 @dataclass
@@ -54,11 +62,18 @@ class Controller:
         self.seg_start = np.asarray(start[:2], float)
         self.last_turn: str | None = None
         """The last command if it was a turn (cleared by a forward move)."""
+        self.arrived = False
 
     def done(self) -> bool:
         return self.i >= len(self.waypoints)
 
     def decide(self, pose: np.ndarray) -> Command:
+        if self.arrived:
+            # once at the goal, stay in the final phase: a 1 cm correction of the estimate must
+            # not send the robot driving again (maze 11 drove 11 cm off and checked in 51 deg out)
+            if float(np.hypot(*(self.goal[:2] - pose[:2]))) <= REARRIVE_M:
+                return self._final(pose)
+            self.arrived = False
         while True:
             last = self.i == len(self.waypoints) - 1
             target = self.waypoints[self.i]
@@ -66,35 +81,40 @@ class Controller:
             n = float(np.hypot(*seg))
             u = seg / n if n > 1e-6 else np.array([np.cos(pose[2]), np.sin(pose[2])])
             along = float(np.dot(target - pose[:2], u))  # left to go along the segment
-            if along > WAYPOINT_M:
+            to_go = target - pose[:2]
+            dist = float(np.hypot(*to_go))
+            bearing_err = float(wrap(np.arctan2(to_go[1], to_go[0]) - pose[2]))
+            # reached: past it along the segment, or close and not ahead (driving on would only
+            # move sideways or away from it)
+            reached = along <= WAYPOINT_M or (dist <= NO_STEER_M and abs(bearing_err) > AHEAD_RAD)
+            if not reached:
                 break
             if last:
+                self.arrived = True
                 return self._final(pose)
             self.seg_start = target
             self.i += 1
-        to_go = target - pose[:2]
-        dist = float(np.hypot(*to_go))
-        if dist > NO_STEER_M:
-            e = float(wrap(np.arctan2(to_go[1], to_go[0]) - pose[2]))
-            if abs(e) > TURN_TOL:
-                cmd = self._turn(e)
-                if cmd is not None:
-                    return cmd
+        if dist > NO_STEER_M and abs(bearing_err) > TURN_TOL:
+            cmd = self._turn(bearing_err)
+            if cmd is not None:
+                return cmd
         self.last_turn = None
         return Command("FORWARD", int(np.clip(round(along / TICK_M), 1, MAX_FORWARD_TICKS)))
 
     def _final(self, pose: np.ndarray) -> Command:
         e = float(wrap(self.goal[2] - pose[2]))
         if abs(e) > GOAL_HEADING_TOL and round(abs(e) / TICK_RAD) >= 1:
-            cmd = self._turn(e)
+            # the goal heading is worth points: a reversal is allowed when the error is more
+            # than a tick's overshoot could leave
+            cmd = self._turn(e, allow_reverse=abs(e) > FINAL_REVERSE_RAD)
             if cmd is not None:
                 return cmd
         return Command("CHECKIN")
 
-    def _turn(self, e: float) -> Command | None:
+    def _turn(self, e: float, allow_reverse: bool = False) -> Command | None:
         """A turn towards ``e``, or None if that would undo the turn just made."""
         label = "LEFT" if e > 0 else "RIGHT"
-        if self.last_turn is not None and self.last_turn != label:
+        if self.last_turn is not None and self.last_turn != label and not allow_reverse:
             return None
         n = int(np.clip(round(abs(e) / TICK_RAD), 1, MAX_TURN_TICKS))
         self.last_turn = label

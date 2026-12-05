@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import mazes  # noqa: E402
 from goal_check import true_goal  # noqa: E402
 from sptm import goal, planner, wallmap  # noqa: E402
+from sptm.features import cache_name  # noqa: E402
 from sptm.mapping import build_map  # noqa: E402
 
 
@@ -34,7 +35,7 @@ def main() -> None:
     parts = args.maze.split("-")
     seed, size = int(parts[1]), int(parts[2]) if len(parts) > 2 else 31
     oracle = mazes.simulator(sim.Textures.find(), seed, size).oracle_steps
-    cache = ROOT / "cache" / args.maze / "sfm"
+    cache = ROOT / "cache" / args.maze / cache_name()
     m = build_map(ROOT / "data" / args.maze, cache)
     wm = wallmap.build(m.poses, [wallmap.floor_rows_cached(d, cache) for d in m.drives])
     tg = true_goal(args.maze)

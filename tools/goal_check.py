@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "source"))
 
 import mazes  # noqa: E402
 from sptm import goal, wallmap  # noqa: E402
+from sptm.features import cache_name  # noqa: E402
 from sptm.mapping import build_map  # noqa: E402
 from sptm.trajectory import wrap  # noqa: E402
 
@@ -41,7 +42,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--maze", default="local-7")
     args = p.parse_args()
-    cache = ROOT / "cache" / args.maze / "sfm"
+    cache = ROOT / "cache" / args.maze / cache_name()
     m = build_map(ROOT / "data" / args.maze, cache)
     wm = wallmap.build(m.poses, [wallmap.floor_rows_cached(d, cache) for d in m.drives])
     poses = np.concatenate(m.poses)
