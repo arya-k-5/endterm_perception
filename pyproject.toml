@@ -16,9 +16,15 @@ dependencies = [
 package = false
 # `uv sync` installs the core, dev, and the local simulator (3 MB): --local works out of
 # the box, and a plain `uv sync` does not remove it again. The rl groups are opted into.
-default-groups = ["dev", "local"]
-# One torch at a time: rl-cpu and rl-cuda pick different builds of it.
-conflicts = [[{ group = "rl-cpu" }, { group = "rl-cuda" }]]
+# On this branch `superglue` is a default group too, so a plain `uv run` keeps torch.
+default-groups = ["dev", "local", "superglue"]
+# One torch at a time: rl-cpu and rl-cuda pick different builds of it, and superglue PyPI's
+# (sync an rl group with --no-group superglue).
+conflicts = [
+  [{ group = "rl-cpu" }, { group = "rl-cuda" }],
+  [{ group = "superglue" }, { group = "rl-cpu" }],
+  [{ group = "superglue" }, { group = "rl-cuda" }],
+]
 
 # The SDK comes from the course site's own package index, not PyPI. To pick up a new
 # release:  uv lock --upgrade-package vis-nav-sdk && uv sync
@@ -61,6 +67,10 @@ local = ["vis-nav-sim>=0.1.0"]
 rl = [{ include-group = "local" }, "gymnasium>=1.0", "skrl[torch]>=2.1"]
 rl-cpu = [{ include-group = "rl" }, "torch>=2.4"]
 rl-cuda = [{ include-group = "rl" }, "torch>=2.4"]
+# SuperPoint + SuperGlue (variant V2 of the SfM agent, branch `superglue`): PyPI's torch
+# (MPS on Apple silicon, CUDA on Linux). Magic Leap's code and weights are not vendored here;
+# point SUPERGLUE_DIR at a SuperGluePretrainedNetwork checkout (see source/sptm/superglue.py).
+superglue = ["torch>=2.4"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

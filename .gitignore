@@ -21,3 +21,6 @@ vis_nav_player.log
 /models/
 /truth/
 /runs/
+
+# Magic Leap SuperGlue: non-commercial licence, not redistributable (link or set SUPERGLUE_DIR)
+/third_party/
