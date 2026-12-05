@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sptm import goal as goal_mod  # noqa: E402
 from sptm import planner, wallmap  # noqa: E402
 from sptm.controller import Controller  # noqa: E402
+from sptm.features import backend, cache_name  # noqa: E402
 from sptm.localiser import Localiser  # noqa: E402
 from sptm.mapping import build_map  # noqa: E402
 from vis_nav_sdk import Action, Agent, Observation, Result, SessionInfo, run  # noqa: E402
@@ -47,9 +48,9 @@ class SfmAgent(Agent):
         t0 = time.time()
         self.data_dir = Path(data_dir)
         cache = (
-            Path(cache_dir) / "sfm"
+            Path(cache_dir) / cache_name()
             if cache_dir
-            else self.data_dir.parent.parent / "cache" / self.data_dir.name / "sfm"
+            else self.data_dir.parent.parent / "cache" / self.data_dir.name / cache_name()
         )
         self.map = build_map(self.data_dir, cache)
         self.walls = wallmap.build(
@@ -116,6 +117,7 @@ class SfmAgent(Agent):
     def report(self) -> dict:
         s = dict(self.stats)
         s["fix_rate"] = round(s["fixes"] / max(1, s["frames"]), 2)
+        s["features"] = backend()
         s.pop("fixes")
         return s
 

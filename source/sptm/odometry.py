@@ -61,6 +61,8 @@ class Features:
     point: np.ndarray
     """(forward, left, up) in metres for keypoints on the nearest wall, any depth (nan
     otherwise): used to predict where a keypoint reappears."""
+    sp: object = None
+    """SuperPoint output, when the features come from SuperGlue's odometry (features.py)."""
 
 
 class Odometry:

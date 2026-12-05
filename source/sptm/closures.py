@@ -23,6 +23,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from . import direct
+from .features import make_odometry
 from .odometry import Odometry
 from .trajectory import wrap
 
@@ -116,7 +117,7 @@ class Verifier:
     def __init__(self, image_of, odo: Odometry | None = None, cache: int = CACHE_FRAMES) -> None:
         """``image_of(drive, frame)`` returns the BGR image."""
         self.image_of = image_of
-        self.odo = odo or Odometry()
+        self.odo = odo or make_odometry()
         self.cache = cache
         self._store: OrderedDict = OrderedDict()
 

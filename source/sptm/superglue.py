@@ -104,8 +104,11 @@ class SuperGlueMatcher:
         with self.torch.no_grad():
             t = self._tensor(image)
             p = self.model.superpoint({"image": t})
-        k = p["keypoints"][0]
-        return SPFeatures(k, p["scores"][0], p["descriptors"][0], tuple(t.shape), k.cpu().numpy())
+        # kept on the CPU: the closure verifier caches thousands of keyframes (~1 MB each)
+        k = p["keypoints"][0].cpu()
+        return SPFeatures(
+            k, p["scores"][0].cpu(), p["descriptors"][0].cpu(), tuple(t.shape), k.numpy()
+        )
 
     def match(self, a: SPFeatures, b: SPFeatures) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Indices of matched keypoints in A and B, and SuperGlue's confidence for each."""
@@ -114,12 +117,12 @@ class SuperGlueMatcher:
         data = {
             "image0": self.torch.zeros(a.shape, device=self.device),
             "image1": self.torch.zeros(b.shape, device=self.device),
-            "keypoints0": a.keypoints[None],
-            "keypoints1": b.keypoints[None],
-            "scores0": a.scores[None],
-            "scores1": b.scores[None],
-            "descriptors0": a.descriptors[None],
-            "descriptors1": b.descriptors[None],
+            "keypoints0": a.keypoints[None].to(self.device),
+            "keypoints1": b.keypoints[None].to(self.device),
+            "scores0": a.scores[None].to(self.device),
+            "scores1": b.scores[None].to(self.device),
+            "descriptors0": a.descriptors[None].to(self.device),
+            "descriptors1": b.descriptors[None].to(self.device),
         }
         with self.torch.no_grad():
             p = self.model.superglue(data)
@@ -133,7 +136,7 @@ def as_features(image: np.ndarray, sp: SPFeatures, fy_h: float = g.FY_H) -> Feat
     """SuperPoint keypoints as the SfM code's Features: each keypoint on the nearest wall in
     its column gets that column's floor-line depth (as odometry.Odometry.features does)."""
     uv = sp.uv.astype(np.float32)
-    desc = sp.descriptors.T.cpu().numpy().astype(np.float32)  # (n, 256), unit length
+    desc = sp.descriptors.T.numpy().astype(np.float32)  # (n, 256), unit length
     rows = g.floor_rows(image)
     cols = np.clip(np.round(uv[:, 0]).astype(int), 0, g.WIDTH - 1)
     vb = rows[cols]

@@ -22,6 +22,7 @@ import numpy as np
 
 from . import direct
 from . import geometry as g
+from .features import make_odometry
 from .odometry import Features, Motion, Odometry
 
 PURE_TURN_M = 0.01
@@ -434,7 +435,7 @@ def track_drive(
     lines cannot settle is carried forward as one hypothesis per candidate, the later steps
     shared, until a frame's lines fit some hypotheses but not all (or MAX_PENDING_FRAMES pass:
     then the cheapest); the waiting frames are then replayed on the winner."""
-    odo = odo or Odometry()
+    odo = odo or make_odometry()
     chain = _Chain(snap)
     prev = None
     pending = (

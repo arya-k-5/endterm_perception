@@ -21,6 +21,7 @@ import numpy as np
 
 from . import direct
 from . import geometry as g
+from .features import make_odometry
 from .goal import WallField
 from .odometry import Odometry
 from .trajectory import compose, frame_candidates, wrap
@@ -50,7 +51,7 @@ class Fix:
 class Localiser:
     def __init__(self, field: WallField, odo: Odometry | None = None) -> None:
         self.field = field
-        self.odo = odo or Odometry()
+        self.odo = odo or make_odometry()
         self.pose = np.zeros(3)
         self.prev = None
         self.last_fix: Fix | None = None
