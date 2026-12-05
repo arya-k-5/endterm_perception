@@ -17,13 +17,15 @@ package = false
 # `uv sync` installs the core, dev, and the local simulator (3 MB): --local works out of
 # the box, and a plain `uv sync` does not remove it again. The rl groups are opted into.
 # On this branch `superglue` is a default group too, so a plain `uv run` keeps torch.
-default-groups = ["dev", "local", "superglue"]
+default-groups = ["dev", "local", "superglue", "dino"]
 # One torch at a time: rl-cpu and rl-cuda pick different builds of it, and superglue PyPI's
 # (sync an rl group with --no-group superglue).
 conflicts = [
   [{ group = "rl-cpu" }, { group = "rl-cuda" }],
   [{ group = "superglue" }, { group = "rl-cpu" }],
   [{ group = "superglue" }, { group = "rl-cuda" }],
+  [{ group = "dino" }, { group = "rl-cpu" }],
+  [{ group = "dino" }, { group = "rl-cuda" }],
 ]
 
 # The SDK comes from the course site's own package index, not PyPI. To pick up a new
@@ -71,6 +73,9 @@ rl-cuda = [{ include-group = "rl" }, "torch>=2.4"]
 # (MPS on Apple silicon, CUDA on Linux). Magic Leap's code and weights are not vendored here;
 # point SUPERGLUE_DIR at a SuperGluePretrainedNetwork checkout (see source/sptm/superglue.py).
 superglue = ["torch>=2.4"]
+# DINOv2 + SALAD place recognition (variant V3, branch `dino`): timm builds the backbone; the
+# trained weights are a local checkpoint (models/place_salad_best.pt), nothing is downloaded.
+dino = [{ include-group = "superglue" }, "timm>=1.0.9"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
