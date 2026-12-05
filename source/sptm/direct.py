@@ -119,6 +119,8 @@ def align(
     dx_range: tuple[float, float] = (-0.02, 0.17),
     starts: list[tuple[float, float]] = (),
     all_seeds: bool = False,
+    wide_dx: tuple[float, ...] = WIDE_DX,
+    wide_turn: float = WIDE_TURN,
 ):
     """``(dx, dth, cost)`` minimising the photometric error, or None if A has no texture.
     A coarse grid around the prior, then finer grids around its best cell and around each of
@@ -135,8 +137,8 @@ def align(
     # a coarse wide search too: collisions in the drives spin the robot by up to ~1 rad in
     # one frame interval, far outside any prior
     wide = (np.inf, 0.0, 0.0)
-    for dx in WIDE_DX:
-        for dth in np.arange(-WIDE_TURN, WIDE_TURN + 1e-9, WIDE_TURN_STEP):
+    for dx in wide_dx:
+        for dth in np.arange(-wide_turn, wide_turn + 1e-9, WIDE_TURN_STEP):
             e = cost(a, b, dx, dth)
             if e < wide[0]:
                 wide = (e, dx, dth)

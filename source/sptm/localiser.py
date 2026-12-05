@@ -23,6 +23,8 @@ from . import direct
 from . import geometry as g
 from .features import make_odometry
 from .goal import WallField
+from .interval import DEFAULT as DEFAULT_INTERVAL
+from .interval import Interval
 from .odometry import Odometry
 from .trajectory import compose, frame_candidates, wrap
 
@@ -63,10 +65,12 @@ class Localiser:
         self._fix(image)
         return self.pose
 
-    def update(self, image: np.ndarray, label: str) -> np.ndarray:
-        """The pose after a command (``label``: FORWARD, LEFT, RIGHT, BACKWARD) and its frame."""
+    def update(self, image: np.ndarray, label: str, ticks: int | None = None) -> np.ndarray:
+        """The pose after a command (``label``: FORWARD, LEFT, RIGHT, BACKWARD, held for
+        ``ticks``) and its frame."""
         f, d = self.odo.features(image), direct.prepare(image)
-        cands = frame_candidates(self.odo, self.prev[0], f, self.prev[1], d, label)
+        iv = Interval(ticks) if ticks else DEFAULT_INTERVAL
+        cands = frame_candidates(self.odo, self.prev[0], f, self.prev[1], d, label, iv)
         step = cands[0][0]
         self.last_step = step
         self.pose = compose(self.pose, step)

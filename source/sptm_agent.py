@@ -90,6 +90,7 @@ class SfmAgent(Agent):
             Controller(self.plan.waypoints(), self.goal, np.zeros(3)) if self.plan else None
         )
         self.last: str | None = None
+        self.last_ticks = 0
         self.stats = {
             "fixes": 0,
             "frames": 0,
@@ -102,13 +103,14 @@ class SfmAgent(Agent):
         if self.last is None:
             self.localiser.reset(obs.image)
         else:
-            self.localiser.update(obs.image, self.last)
+            self.localiser.update(obs.image, self.last, self.last_ticks)
         self.stats["frames"] += 1
         self.stats["fixes"] += int(bool(self.localiser.last_fix and self.localiser.last_fix.used))
         cmd = self.controller.decide(self.localiser.pose)
         if cmd.label == "CHECKIN":
             return Action.CHECKIN
         self.last = cmd.label
+        self.last_ticks = cmd.ticks
         return ACTIONS[cmd.label], min(cmd.ticks, max(1, obs.steps_left))
 
     def pose(self) -> tuple[float, float, float]:

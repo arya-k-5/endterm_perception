@@ -126,8 +126,13 @@ def solve_headings(tracks: list[DriveTrack], closures: list[Closure]) -> np.ndar
             rows_b.append(cb)
             rhs.append(target)
             w.append(w_c)
-        th = _lsq(n, np.concatenate(rows_a), np.concatenate(rows_b), np.concatenate(rhs),
-                  np.concatenate(w))
+        th = _lsq(
+            n,
+            np.concatenate(rows_a),
+            np.concatenate(rows_b),
+            np.concatenate(rhs),
+            np.concatenate(w),
+        )
     return wrap(th)
 
 
@@ -161,8 +166,10 @@ def solve(
 ) -> GraphResult:
     offs = np.r_[0, np.cumsum([len(t.poses) for t in tracks])]
     n = int(offs[-1])
-    th = solve_headings(tracks, closures) if solve_heading else np.concatenate(
-        [t.poses[:, 2] for t in tracks]
+    th = (
+        solve_headings(tracks, closures)
+        if solve_heading
+        else np.concatenate([t.poses[:, 2] for t in tracks])
     )
 
     # odometry and spawn rows (fixed weights)
@@ -231,8 +238,9 @@ def solve(
                 rb.append(has)
                 rhs.append(p[has, axis] + mis)
                 w.append(lw)
-            new[:, axis] = _lsq(n, np.concatenate(ra), np.concatenate(rb), np.concatenate(rhs),
-                                np.concatenate(w))
+            new[:, axis] = _lsq(
+                n, np.concatenate(ra), np.concatenate(rb), np.concatenate(rhs), np.concatenate(w)
+            )
         p = new
     poses = [
         np.column_stack([p[offs[d] : offs[d + 1]], th[offs[d] : offs[d + 1]]])

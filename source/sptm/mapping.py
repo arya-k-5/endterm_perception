@@ -24,6 +24,7 @@ import numpy as np
 
 from . import closures as C
 from . import posegraph
+from .interval import REFERENCE_TICKS, TICK_M, Interval
 from .trajectory import DriveTrack, track_drive
 
 TRACK_VERSION = 8
@@ -51,27 +52,69 @@ def load_drives(data_dir: Path) -> list[Drive]:
 
 
 def _track(args) -> DriveTrack:
-    drive, limit = args
+    drive, limit, ticks = args
     n = min(len(drive.images), limit)
     images = (drive.image(k) for k in range(n))
-    return track_drive(images, drive.labels[:n])
+    return track_drive(images, drive.labels[:n], interval=Interval(ticks))
+
+
+ESTIMATE_PAIRS = 40
+ESTIMATE_MAX_M = 0.65
+
+
+def estimate_ticks(drives: list[Drive], pairs: int = ESTIMATE_PAIRS) -> int:
+    """Ticks between consecutive frames, from the data: the median forward motion of
+    FORWARD-labelled frames (direct alignment over a wide range) over one tick's 0.03 m.
+    Labels are approximate and some frames collide; the median shrugs both off."""
+    from . import direct
+
+    cand = [
+        (d, k)
+        for d in drives
+        for k in range(1, len(d.labels))
+        if d.labels[k] == "FORWARD" and d.labels[k - 1] == "FORWARD"
+    ]
+    if not cand:
+        return REFERENCE_TICKS
+    pick = [cand[i] for i in np.linspace(0, len(cand) - 1, min(pairs, len(cand))).astype(int)]
+    dxs = []
+    for d, k in pick:
+        a, b = direct.prepare(d.image(k - 1)), direct.prepare(d.image(k))
+        res = direct.align(a, b, 0.0, turn_tol=0.15, dx_range=(-0.02, ESTIMATE_MAX_M))
+        if res is not None:
+            dxs.append(res[0])
+    if len(dxs) < 5:
+        return REFERENCE_TICKS
+    return int(np.clip(round(float(np.median(dxs)) / TICK_M), 1, 20))
 
 
 def track_all(
-    drives: list[Drive], cache_dir: Path | None, jobs: int = 3, limit: int = 10**9
+    drives: list[Drive],
+    cache_dir: Path | None,
+    jobs: int = 3,
+    limit: int = 10**9,
+    ticks: int | None = None,
 ) -> list[DriveTrack]:
-    """Every drive's track, from the cache when it is there."""
+    """Every drive's track, from the cache when it is there. ``ticks`` between frames is
+    estimated from the data when not given (and cached with the tracks)."""
+    if ticks is None:
+        ticks = _cached_ticks(drives, cache_dir)
     out: list[DriveTrack | None] = [None] * len(drives)
     todo = []
+    tag = "" if ticks == REFERENCE_TICKS else f"_k{ticks}"
     for i, d in enumerate(drives):
-        f = Path(cache_dir) / f"track_{d.name}_v{TRACK_VERSION}_{limit}.npz" if cache_dir else None
+        f = (
+            Path(cache_dir) / f"track_{d.name}_v{TRACK_VERSION}{tag}_{limit}.npz"
+            if cache_dir
+            else None
+        )
         if f is not None and f.exists():
             z = np.load(f, allow_pickle=False)
             out[i] = DriveTrack(z["poses"], list(z["source"]), z["steps"], z["lattice"])
         else:
             todo.append((i, f))
     if todo:
-        args = [(drives[i], limit) for i, _ in todo]
+        args = [(drives[i], limit, ticks) for i, _ in todo]
         if jobs > 1 and len(todo) > 1:
             with ProcessPoolExecutor(min(jobs, len(todo))) as pool:
                 results = list(pool.map(_track, args))
@@ -89,6 +132,17 @@ def track_all(
                     lattice=tr.lattice,
                 )
     return out  # type: ignore[return-value]
+
+
+def _cached_ticks(drives: list[Drive], cache_dir: Path | None) -> int:
+    f = Path(cache_dir) / "ticks_per_frame.json" if cache_dir else None
+    if f is not None and f.exists():
+        return int(json.loads(f.read_text())["ticks"])
+    ticks = estimate_ticks(drives)
+    if f is not None:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"ticks": ticks}))
+    return ticks
 
 
 @dataclass

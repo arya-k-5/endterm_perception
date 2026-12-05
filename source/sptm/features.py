@@ -66,7 +66,9 @@ class SuperGlueOdometry(Odometry):
         self._last = (a, b, m)
         return m
 
-    def guided_match(self, a: Features, b: Features, turn: float, turn_tol: float) -> np.ndarray:
+    def guided_match(
+        self, a: Features, b: Features, turn: float, turn_tol: float, forward_range=None
+    ) -> np.ndarray:
         # SuperGlue already judges each match in the context of all the others; the SIFT
         # path's prediction boxes exist to stop the ratio test being fooled by repeats
         return self.match(a, b)

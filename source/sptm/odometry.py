@@ -99,7 +99,14 @@ class Odometry:
         ground = np.stack([z, -(uv[:, 0] - g.CX) / g.FX * z], axis=1).astype(np.float32)
         return Features(uv, des, ground, point)
 
-    def guided_match(self, a: Features, b: Features, turn: float, turn_tol: float) -> np.ndarray:
+    def guided_match(
+        self,
+        a: Features,
+        b: Features,
+        turn: float,
+        turn_tol: float,
+        forward_range: tuple[float, float] = FORWARD_RANGE,
+    ) -> np.ndarray:
         """Matches restricted to where each keypoint of A can reappear in B: for keypoints with
         depth, the box spanned by predicting them under turns of ``turn +- turn_tol`` and
         forward moves of FORWARD_RANGE; for the others, a band around a pure turn. The ratio
@@ -115,7 +122,7 @@ class Odometry:
             P = a.point[has].astype(float)
             us, vs = [], []
             for th in (turn - turn_tol, turn, turn + turn_tol):
-                for dx in np.linspace(*FORWARD_RANGE, 4):
+                for dx in np.linspace(*forward_range, 4):
                     c, s_ = np.cos(th), np.sin(th)
                     qx, qy = P[:, 0] - dx, P[:, 1]
                     fx_, ly = c * qx + s_ * qy, -s_ * qx + c * qy
@@ -155,15 +162,23 @@ class Odometry:
         idx = np.flatnonzero(ok)
         return np.stack([idx, best_b[idx]], 1)
 
-    def step(self, a: Features, b: Features, label: str | None = None) -> Motion | None:
+    def step(
+        self, a: Features, b: Features, label: str | None = None, interval=None
+    ) -> Motion | None:
         """Frame B's pose in frame A: a turn prior (median bearing shift, or the label), then
-        guided matching around it, then the metric fit."""
+        guided matching around it, then the metric fit. ``interval`` (interval.Interval) sets
+        how far the robot can have moved; the default is the local recordings' 5 ticks."""
+        from .interval import DEFAULT
+
+        iv = interval or DEFAULT
         turn = self.rotation(a, b)
         tol = PRIOR_TURN_TOL
         if turn is None:
-            turn = {"LEFT": 0.18, "RIGHT": -0.18}.get(label or "", 0.0)
-            tol = 0.25
-        return self.motion(a, b, matches=self.guided_match(a, b, turn, tol))
+            g_ = iv.label_turn_guess
+            turn = {"LEFT": g_, "RIGHT": -g_}.get(label or "", 0.0)
+            tol = iv.label_turn_tol
+        matches = self.guided_match(a, b, turn, tol, forward_range=iv.dx_range)
+        return self.motion(a, b, matches=matches)
 
     def match(self, a: Features, b: Features) -> np.ndarray:
         """Ratio-test matches as an (n, 2) array of index pairs."""

@@ -4,7 +4,8 @@ Local mazes for development: the exploration data an agent gets, and, kept apart
     data/<name>/    what a challenge hands out: traj_<i>/<k>.jpg, data_info.json, target.jpg
     truth/<name>/   the same recording with each drive's true poses (traj_<i>/poses.json)
 
-<name> is ``local-<seed>`` for the default 31 x 31 maze and ``local-<seed>-<size>`` otherwise.
+<name> is ``local-<seed>`` for the default 31 x 31 maze and ``local-<seed>-<size>`` otherwise,
+plus ``-c<n>`` when a frame is captured every n ticks instead of 5.
 Each maze is recorded once, with the truth, and the agent's copy is that recording minus the
 poses: agents only ever read data/, evaluation code may read truth/.
 """
@@ -22,8 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CAPTURE_EVERY = 5
 
 
-def name(seed: int, size: int = 31) -> str:
-    return f"local-{seed}" if size == 31 else f"local-{seed}-{size}"
+def name(seed: int, size: int = 31, capture_every: int = CAPTURE_EVERY) -> str:
+    base = f"local-{seed}" if size == 31 else f"local-{seed}-{size}"
+    return base if capture_every == CAPTURE_EVERY else f"{base}-c{capture_every}"
 
 
 def simulator(textures, seed: int, size: int = 31, motion_seed: int | None = None):
@@ -39,13 +41,16 @@ def simulator(textures, seed: int, size: int = 31, motion_seed: int | None = Non
     )
 
 
-def record(textures, seed: int, size: int = 31, root: Path = ROOT) -> tuple[Path, Path]:
+def record(
+    textures, seed: int, size: int = 31, root: Path = ROOT, capture_every: int = CAPTURE_EVERY
+) -> tuple[Path, Path]:
     """``(data_dir, truth_dir)`` for a maze, recording it the first time (three drives, a
-    frame every 5 ticks, as a challenge has)."""
-    data, truth = root / "data" / name(seed, size), root / "truth" / name(seed, size)
+    frame every ``capture_every`` ticks; the server's practice mazes had one every tick)."""
+    n = name(seed, size, capture_every)
+    data, truth = root / "data" / n, root / "truth" / n
     if not (truth / "target.jpg").exists():
         world = simulator(textures, seed, size)
-        world.record(truth, routes=3, seed=seed, capture_every=CAPTURE_EVERY, student_files=False)
+        world.record(truth, routes=3, seed=seed, capture_every=capture_every, student_files=False)
     if not (data / "target.jpg").exists():
         if data.exists():
             shutil.rmtree(data)

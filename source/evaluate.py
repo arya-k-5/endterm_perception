@@ -88,8 +88,9 @@ def run_one(
     max_steps: int,
     motion_seed: int,
     root: Path = ROOT,
+    capture_every: int = mazes.CAPTURE_EVERY,
 ) -> dict:
-    data, _ = mazes.record(textures, seed, size, root)
+    data, _ = mazes.record(textures, seed, size, root, capture_every)
     t0 = time.time()
     agent = load_agent_module(agent_path).make_agent(data, root / "cache" / data.name)
     build_s = time.time() - t0
@@ -227,6 +228,12 @@ def main() -> None:
     p.add_argument("--max-steps", type=int, default=6000)
     p.add_argument("--motion-seed", type=int, default=1234, help="plus the maze seed")
     p.add_argument("--jobs", type=int, default=1)
+    p.add_argument(
+        "--capture-every",
+        type=int,
+        default=mazes.CAPTURE_EVERY,
+        help="ticks between exploration frames (local default 5; server practice mazes 1)",
+    )
     p.add_argument("--csv", type=Path, default=None)
     args = p.parse_args()
 
@@ -237,6 +244,7 @@ def main() -> None:
             "agent_path": args.agent.resolve(),
             "max_steps": args.max_steps,
             "motion_seed": args.motion_seed + s,
+            "capture_every": args.capture_every,
         }
         for s in args.seeds
     ]

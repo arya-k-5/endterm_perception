@@ -23,6 +23,8 @@ import numpy as np
 from . import direct
 from . import geometry as g
 from .features import make_odometry
+from .interval import DEFAULT as DEFAULT_INTERVAL
+from .interval import Interval
 from .odometry import Features, Motion, Odometry
 
 PURE_TURN_M = 0.01
@@ -196,12 +198,12 @@ SNAP_MAX_M = 0.12
 SNAP_GAIN_M = 0.5
 
 
-def plausible(m: Motion) -> bool:
+def plausible(m: Motion, interval: Interval = DEFAULT_INTERVAL) -> bool:
     """What 5 ticks of a differential drive can do: at most ~0.2 m and 0.4 rad, and almost
     no sideways motion (it only drives forward/back and turns)."""
     return (
-        np.hypot(m.dx, m.dy) <= MAX_STEP_M
-        and abs(m.dth) <= MAX_STEP_RAD
+        np.hypot(m.dx, m.dy) <= interval.max_step_m
+        and abs(m.dth) <= interval.max_step_rad
         and abs(m.dy) <= 0.015 + 0.6 * abs(m.dx * m.dth)
     )
 
@@ -252,23 +254,40 @@ candidate turn is right: among candidates within CANDIDATE_COST_RATIO of the che
 whose lines then sit within LATTICE_FIT_RAD of an axis win."""
 
 
-def frame_candidates(odo: Odometry, fa: Features, fb: Features, da, db, label: str) -> list:
+def frame_candidates(
+    odo: Odometry,
+    fa: Features,
+    fb: Features,
+    da,
+    db,
+    label: str,
+    interval: Interval = DEFAULT_INTERVAL,
+) -> list:
     """Candidate motions from frame A to B: ``[((dx, dy, dth), source, cost)]``, cheapest
     first. Direct alignment over the walls' dense depth (direct.py), seeded by the bearing-shift
     turn, the feature estimate and the label; a pure turn takes the bearing-shift angle when it
     agrees (the most precise there). Falls back to features, bearing or label (cost inf)."""
     turn = odo.rotation(fa, fb)
-    m = odo.step(fa, fb, label)
+    m = odo.step(fa, fb, label, interval)
     # the features' turn, even from a motion too slid to be plausible (collisions): it is the
     # independent check on the photometric candidates' turns
     support = m.dth if m is not None else turn
-    if m is not None and not plausible(m):
+    if m is not None and not plausible(m, interval):
         m = None
     prior_turn = turn if turn is not None else (m.dth if m is not None else 0.0)
     starts = [(m.dx, m.dth)] if m is not None else []
     if label == "FORWARD":
-        starts.append((LABEL_PRIOR["FORWARD"][0], prior_turn))
-    seeds = direct.align(da, db, prior_turn, starts=starts, all_seeds=True)
+        starts.append((interval.forward_prior, prior_turn))
+    seeds = direct.align(
+        da,
+        db,
+        prior_turn,
+        dx_range=interval.dx_range,
+        starts=starts,
+        all_seeds=True,
+        wide_dx=interval.wide_dx,
+        wide_turn=interval.wide_turn,
+    )
     out = []
     for dx, dth, c in seeds or []:
         if not np.isfinite(c):
@@ -293,7 +312,7 @@ def frame_candidates(odo: Odometry, fa: Features, fb: Features, da, db, label: s
             out.append(((dx, dx * dth / 2, dth), "direct", c))
     # a frame labelled LEFT or RIGHT turned that way: only the up to 4 other ticks of a mixed
     # frame interval can turn back (and turning on the spot cannot collide)
-    bound = LABEL_WRONG_WAY_RAD
+    bound = interval.wrong_way_rad
     if label == "LEFT":
         out = [c for c in out if c[0][2] >= -bound] or out
     elif label == "RIGHT":
@@ -314,8 +333,8 @@ def frame_candidates(odo: Odometry, fa: Features, fb: Features, da, db, label: s
         return out
     if m is not None:
         return [((m.dx, m.dy, m.dth), "odometry", np.inf)]
-    prior = LABEL_PRIOR.get(label, (0.0, 0.0, 0.0))
-    if turn is not None and abs(turn) <= MAX_STEP_RAD:
+    prior = interval.label_prior(label)
+    if turn is not None and abs(turn) <= interval.max_step_rad:
         return [((prior[0], 0.0, turn), "bearing", np.inf)]
     return [(prior, "label", np.inf)]
 
@@ -428,6 +447,7 @@ def track_drive(
     odo: Odometry | None = None,
     snap: bool = True,
     features_out: list | None = None,
+    interval: Interval = DEFAULT_INTERVAL,
 ) -> DriveTrack:
     """Poses of one drive's frames in the map frame (drives start at the spawn).
 
@@ -460,9 +480,9 @@ def track_drive(
         if snap:
             pts, valid = g.range_scan(image)
         if prev is None:
-            cands = [(LABEL_PRIOR.get(labels[k], (0.0, 0.0, 0.0)), "label", np.inf)]
+            cands = [(interval.label_prior(labels[k]), "label", np.inf)]
         else:
-            cands = frame_candidates(odo, prev[0], f, prev[1], d, labels[k])
+            cands = frame_candidates(odo, prev[0], f, prev[1], d, labels[k], interval)
         prev = (f, d)
         if pending is not None:
             step, src, _ = cands[0]
