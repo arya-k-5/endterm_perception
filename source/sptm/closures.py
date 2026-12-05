@@ -36,6 +36,10 @@ MIN_PATH_M = 1.5
 """Within one drive, frames this close along the path are linked by odometry already."""
 MAX_PER_KEYFRAME = 4
 MIN_INLIERS = 12
+SUPERGLUE_MIN_INLIERS = 30
+"""SuperGlue finds about twice SIFT's matches per pair, so its bar is higher: on maze 25, 12
+inliers let 7 closures more than 10 cm wrong through and they bent the map; 30 admitted 529,
+none wrong, median error 5 mm (same cost and gap gates)."""
 MAX_COST = 250.0
 """Photometric error (mean Huber, grey levels) above which a closure is rejected. Across a wide
 baseline even a correct alignment costs 120-360 (resampling, occlusion edges); on maze 7, with
@@ -138,7 +142,8 @@ class Verifier:
         fa, da = self._get(a)
         fb, db = self._get(b)
         m = self.odo.motion(fa, fb)
-        if m is None or m.inliers < MIN_INLIERS:
+        bar = SUPERGLUE_MIN_INLIERS if getattr(self.odo, "sg", None) is not None else MIN_INLIERS
+        if m is None or m.inliers < bar:
             return None
         feat = np.array([m.dx, m.dy, m.dth])
         best = None
