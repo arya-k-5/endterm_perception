@@ -58,14 +58,18 @@ def _track(args) -> DriveTrack:
     return track_drive(images, drive.labels[:n], interval=Interval(ticks))
 
 
-ESTIMATE_PAIRS = 40
+ESTIMATE_PAIRS = 120
+ESTIMATE_PERCENTILE = 85
 ESTIMATE_MAX_M = 0.65
 
 
 def estimate_ticks(drives: list[Drive], pairs: int = ESTIMATE_PAIRS) -> int:
-    """Ticks between consecutive frames, from the data: the median forward motion of
-    FORWARD-labelled frames (direct alignment over a wide range) over one tick's 0.03 m.
-    Labels are approximate and some frames collide; the median shrugs both off."""
+    """Ticks between consecutive frames, from the data: the 85th percentile of the forward
+    motion of FORWARD-labelled frames (direct alignment over a wide range) over one tick's
+    0.03 m. The limits must cover the largest motion between frames, not the typical one: with
+    a frame every 9 ticks the action often changes within an interval, so the median read 4.3
+    ticks while the true interval (the upper tail) is 9. The 85th percentile read 5.2, 1.1, 2.1
+    and 9.1 on data recorded every 5, 1, 2 and 9 ticks."""
     from . import direct
 
     cand = [
@@ -85,7 +89,8 @@ def estimate_ticks(drives: list[Drive], pairs: int = ESTIMATE_PAIRS) -> int:
             dxs.append(res[0])
     if len(dxs) < 5:
         return REFERENCE_TICKS
-    return int(np.clip(round(float(np.median(dxs)) / TICK_M), 1, 20))
+    top = float(np.percentile(dxs, ESTIMATE_PERCENTILE))
+    return int(np.clip(round(top / TICK_M), 1, 20))
 
 
 def track_all(
