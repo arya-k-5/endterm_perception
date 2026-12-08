@@ -8,7 +8,15 @@ SPL from the oracle's steps.
     uv run --group rl source/rl/evaluate_rl.py --repeats 3 --csv runs/rl_eval.csv
     uv run --group rl source/rl/evaluate_rl.py --greedy                 # argmax actions
 
-The policy gets the four goal photos and frames, nothing else (no exploration data, no pose).
+The Zhu et al. policy gets the four goal photos and frames, nothing else (no exploration data,
+no pose). The guided policy (models/guided_policy.pt) also gets the goal vector, from
+--goal-source: "nav" (default) is the classical agent's map and tracker, built from the maze's
+exploration data exactly as source/evaluate.py builds it (and from the same cache); "truth" is
+the simulator's true pose, an upper bound that no real run has.
+
+    uv run --group rl source/rl/evaluate_rl.py --policy models/guided_policy.pt
+    uv run --group rl source/rl/evaluate_rl.py --policy models/guided_policy.pt --goal-source truth
+
 --repeats runs each maze again with another sampling seed; the summary averages over all runs.
 One difference from the classical run: when the next move would overrun the budget, the policy
 checks in where it stands (as it would on the server) instead of ending without a check-in.
@@ -23,10 +31,20 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # source/, for nav and evaluate
 
 import numpy as np
 import vis_nav_sim as sim
-from target_agent import POLICY, TargetDrivenAgent
+from target_agent import (
+    GUIDED_ARCH,
+    POLICY,
+    ROOT,
+    GuidedTargetAgent,
+    NavTracker,
+    TargetDrivenAgent,
+    TruthTracker,
+    policy_arch,
+)
 from target_env import SUCCESS_DISTANCE_M, SUCCESS_HEADING_DEG, seeds_arg
 from vis_nav_sdk.local import score
 
@@ -35,12 +53,14 @@ CLASSICAL = {"successes": "10/14", "success_rate": 10 / 14, "points": 6.57, "spl
 """source/evaluate.py's classical agent (branch nav-agent) on the same 14 mazes."""
 
 
-def run_one(agent: TargetDrivenAgent, textures, seed: int, *, size: int, motion_seed: int,
-            max_steps: int) -> dict:
+def run_one(agent, textures, seed: int, *, size: int, motion_seed: int, max_steps: int,
+            make_tracker=None) -> dict:
     world = sim.Simulator(
         textures, seed, motion_noise=sim.DEFAULT_NOISE, motion_seed=motion_seed,
         rows=size, cols=size,
     )
+    if make_tracker is not None:
+        agent.tracker = make_tracker(world)
     agent.max_ticks = max_steps
     agent.start(list(world.targets()))
     image = world.initial_frame()
@@ -95,17 +115,42 @@ def main() -> None:
     p.add_argument("--greedy", action="store_true", help="argmax instead of sampling")
     p.add_argument("--device", default="auto")
     p.add_argument("--csv", type=Path, default=None)
+    p.add_argument("--goal-source", choices=("nav", "truth"), default="nav",
+                   help="guided policy: the classical tracker (nav) or the true pose (truth)")
+    p.add_argument("--data-root", type=Path, default=ROOT / "data")
+    p.add_argument("--cache-root", type=Path, default=ROOT / "cache")
     args = p.parse_args()
 
     textures = sim.Textures.find()
-    agent = TargetDrivenAgent(args.policy, device=args.device, sample=not args.greedy)
+    guided = policy_arch(args.policy) == GUIDED_ARCH
+    if guided:
+        agent = GuidedTargetAgent(args.policy, device=args.device, sample=not args.greedy)
+    else:
+        agent = TargetDrivenAgent(args.policy, device=args.device, sample=not args.greedy)
+    trackers: dict[int, NavTracker] = {}
+
+    def tracker_for(seed: int):
+        if not guided:
+            return None
+        if args.goal_source == "truth":
+            return TruthTracker
+        if seed not in trackers:  # the map: built once per maze, cached on disk too
+            from evaluate import exploration
+
+            data = exploration(textures, seed, args.size, args.data_root)
+            trackers[seed] = NavTracker.from_data(data, args.cache_root / data.name)
+        return lambda world: trackers[seed]
+
     rows = []
     for rep in range(args.repeats):
         agent.generator.manual_seed(rep)
         for seed in args.seeds:
             r = run_one(agent, textures, seed, size=args.size,
-                        motion_seed=args.motion_seed + seed, max_steps=args.max_steps)
+                        motion_seed=args.motion_seed + seed, max_steps=args.max_steps,
+                        make_tracker=tracker_for(seed))
             r["repeat"] = rep
+            if guided:
+                r["goal_source"] = args.goal_source
             rows.append(r)
             print(" ".join(f"{k}={v}" for k, v in r.items()), flush=True)
 
@@ -113,7 +158,9 @@ def main() -> None:
     wins = sum(r["tier"] != "miss" for r in rows)
     checkins = sum(r["outcome"] == "checkin" for r in rows)
     print(
-        f"\ntarget-driven RL ({args.policy.name}, {'greedy' if args.greedy else 'sampled'}): "
+        f"\n{'guided' if guided else 'target-driven'} RL ({args.policy.name}, "
+        f"{'greedy' if args.greedy else 'sampled'}"
+        f"{', goal from ' + args.goal_source if guided else ''}): "
         f"{wins}/{n} reached the goal ({wins / n:.0%}); mean points "
         f"{np.mean([r['points'] for r in rows]):.2f}; mean SPL "
         f"{np.mean([r['spl'] for r in rows]):.3f} (successes only: "

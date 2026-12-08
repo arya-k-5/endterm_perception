@@ -17,17 +17,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source" / "rl"))
 import torch  # noqa: E402
 from encoder import PixelEncoder  # noqa: E402
 from gymnasium import spaces  # noqa: E402
-from siamese import SiameseActorCritic  # noqa: E402
+from siamese import GuidedSiameseLSTM, SiameseActorCritic  # noqa: E402
 from target_env import (  # noqa: E402
     CHECKIN,
+    CURRICULUM,
     FORWARD,
+    GOAL_VECTOR_DIM,
+    GUIDED,
     LEFT,
+    LEFT_FINE,
+    NUDGE,
     SLOTS,
     TargetNavVecEnv,
     TaskConfig,
     distance_field,
     geodesic,
     goal_input,
+    goal_vector,
+    guided_extras,
     observation_space,
     seeds_arg,
 )
@@ -152,3 +159,124 @@ def test_training_loop_runs(tmp_path):
     assert is_target_policy(out)
     rows = (tmp_path / "p_log.csv").read_text().splitlines()
     assert rows[0].startswith("update,") and len(rows) == 3
+
+
+
+# -- the guided variant
+
+
+def _guided_obs(rows: int, d: int, start: list[bool]) -> torch.Tensor:
+    feats = torch.randn(rows, 2 * SLOTS * d)
+    extras = torch.stack([
+        torch.as_tensor(guided_extras(np.ones(GOAL_VECTOR_DIM), None if s else FORWARD, 7))
+        for s in start
+    ])
+    return torch.cat([feats, extras], dim=1)
+
+
+def test_guided_task():
+    cfg = GUIDED
+    assert cfg.num_actions == 7 and cfg.extra_dim == GOAL_VECTOR_DIM + 7 + 1
+    assert cfg.command(NUDGE)[1] == 2 and cfg.command(LEFT_FINE)[1] == 3
+    assert TaskConfig().num_actions == 4 and TaskConfig().extra_dim == 0  # the paper's task
+    assert CURRICULUM[0][1] <= 1.0 and CURRICULUM[-1] == (4.0, 12.0)
+
+
+def test_goal_vector_in_robot_frame():
+    v = goal_vector((0.0, 0.0, np.pi / 2), (0.0, 1.0, np.pi / 2))  # straight ahead, aligned
+    assert v[0] == pytest.approx(1 / 6) and v[1] == pytest.approx(1.0)
+    assert v[3] == pytest.approx(1.0) and v[4] == pytest.approx(0.0, abs=1e-6)
+    v = goal_vector((0.0, 0.0, 0.0), (0.0, 1.0, np.pi))  # on the left, facing back
+    assert v[2] == pytest.approx(1.0) and v[3] == pytest.approx(-1.0)
+    e = guided_extras(v, None, 7)
+    assert e.shape == (GOAL_VECTOR_DIM + 8,) and e[-1] == 1.0 and e[GOAL_VECTOR_DIM:-1].sum() == 0
+
+
+def test_guided_network_and_memory_reset():
+    d = 16
+    model = GuidedSiameseLSTM(observation_space(d, GUIDED.extra_dim), spaces.Discrete(7), "cpu",
+                              num_envs=3, feature_dim=d, sequence_length=4)
+    h = model.initial_state(3)
+    x = _guided_obs(3, d, [True, False, False])
+    logits, out = model.compute({"observations": x, "rnn": list(h)}, role="policy")
+    assert logits.shape == (3, 7) and out["rnn"][0].shape == (1, 3, 512)
+    assert (logits.softmax(1)[:, CHECKIN] < 0.05).all()
+    # a set start flag clears the memory: the same output as from a zero state
+    busy = [torch.randn(1, 1, 512), torch.randn(1, 1, 512)]
+    x1 = _guided_obs(1, d, [True])
+    a, _ = model.step(x1, busy)
+    b, _ = model.step(x1, model.initial_state(1))
+    assert torch.allclose(a, b)
+    # training on stored sequences: 2 sequences of 4 steps
+    xs = _guided_obs(8, d, [True, False, False, False, False, True, False, False])
+    states = [torch.zeros(1, 8, 512), torch.zeros(1, 8, 512)]
+    v, _ = model.compute({"observations": xs, "rnn": states,
+                          "terminated": torch.zeros(8, 1, dtype=torch.bool)}, role="value")
+    assert v.shape == (8, 1)
+
+
+def test_guided_env_extras_penalty_and_curriculum():
+    env = TargetNavVecEnv(
+        [100, 101], 2, PixelEncoder("cpu"), GUIDED, workers=False, textures=_textures(),
+        easy_fraction=0.5, easy_range=CURRICULUM[0],
+    )
+    d = PixelEncoder.feature_dim
+    obs, _ = env.reset(seed=0)
+    assert obs.shape == (2, 2 * SLOTS * d + GUIDED.extra_dim)
+    assert obs[:, -1].tolist() == [1.0, 1.0]  # episode start
+    obs, rew, term, _, _ = env.step(np.array([NUDGE, CHECKIN]))
+    assert obs[0, -1] == 0.0 and obs[0, 2 * SLOTS * d + GOAL_VECTOR_DIM + NUDGE] == 1.0
+    rec = env.finished[0]
+    if not rec["success"]:  # a miss costs at least the base penalty
+        assert rew[1] <= -GUIDED.wrong_checkin_base
+    assert obs[1, -1] == 1.0  # a new episode after the check-in
+    world = env.local[0].sims[1]
+    sx, sy, _ = world.spawn
+    gx, gy, _ = world.target
+    assert np.hypot(gx - sx, gy - sy) <= CURRICULUM[0][1] + 0.3
+    env.set_easy_range(CURRICULUM[2])
+    _, rew, _, trunc, _ = env.step(np.array([FORWARD, FORWARD]))
+    assert trunc[1] and rew[1] == 0.0 and not trunc[0]  # the remade env starts over
+
+
+def test_guided_agent_with_truth_tracker(tmp_path):
+    from target_agent import GUIDED_ARCH, GuidedTargetAgent, TruthTracker, policy_arch, save_policy
+
+    sim = pytest.importorskip("vis_nav_sim")
+    textures = _textures()
+    d = PixelEncoder.feature_dim
+    model = GuidedSiameseLSTM(observation_space(d, GUIDED.extra_dim), spaces.Discrete(7), "cpu",
+                              feature_dim=d)
+    path = tmp_path / "g.pt"
+    save_policy(path, model, GUIDED, "pixels")
+    assert policy_arch(path) == GUIDED_ARCH
+    world = sim.Simulator(textures, 100)
+    agent = GuidedTargetAgent(path, TruthTracker(world), device="cpu", max_ticks=30)
+    agent.start(list(world.targets()))
+    frame = world.initial_frame()
+    for _ in range(20):
+        move = agent.decide(frame)
+        if move is None:
+            break
+        frame = world.step(*move)[-1]
+    assert agent.ticks <= 30 and agent.gvec[0] > 0
+
+
+def test_guided_training_loop_runs(tmp_path):
+    """Recurrent PPO on 2 envs: two updates of 8 decisions in sequences of 4."""
+    _textures()
+    import train_target
+    from target_agent import GUIDED_ARCH, policy_arch
+
+    out = tmp_path / "g.pt"
+    train_target.main(
+        ["--variant", "guided", "--encoder", "pixels", "--device", "cpu", "--envs", "2",
+         "--sims-per-worker", "0", "--rollouts", "8", "--sequence-length", "4",
+         "--minibatches", "2", "--env-steps", "32", "--out", str(out), "--runs", str(tmp_path),
+         "--advance-episodes", "1", "--advance-at", "0.0", "--max-decisions", "3"]
+    )
+    assert policy_arch(out) == GUIDED_ARCH
+    blob = torch.load(out, weights_only=False)
+    assert blob["level"] >= 1  # advance-at 0: the curriculum moved on
+    rows = (tmp_path / "g_log.csv").read_text().splitlines()
+    assert len(rows) == 3 and rows[0].endswith("level,easy_range")

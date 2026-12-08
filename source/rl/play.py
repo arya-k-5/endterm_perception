@@ -72,9 +72,12 @@ def main() -> None:
     parser.add_argument("--ticks", type=int, default=4, help="simulator ticks per decision")
     parser.add_argument("--decisions", type=int, default=500, help="decisions before checking in")
     args = parser.parse_args()
-    from target_agent import TargetDrivenAgent, is_target_policy
+    from target_agent import ARCH, GUIDED_ARCH, TargetDrivenAgent, policy_arch
 
-    if is_target_policy(args.policy):
+    arch = policy_arch(args.policy)
+    if arch == GUIDED_ARCH:
+        raise SystemExit("a guided policy needs the exploration map: run rl/target_agent.py")
+    if arch == ARCH:
         agent = TargetDrivenAgent(args.policy)
     else:
         agent = RLAgent(args.policy, ticks=args.ticks, decisions=args.decisions)

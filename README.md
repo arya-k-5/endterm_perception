@@ -131,16 +131,69 @@ available as `--reward sparse`.
    targets, and reported that new scenes needed fine-tuning. Here it trains on 200 mazes with
    motion noise and is scored on 14 others, so expect a much weaker result than the classical agent.
 
-**Results:** not trained yet. Training runs on the HPC cluster (`scripts/hpc/README.md`, "Target-driven
-RL policy"); the job ends by printing this table's numbers.
+**Results (first run):** 20 M decisions in 6 h on one GPU (925 decisions per second, 32 envs).
+Scored on the evaluation mazes, 3 sampling seeds each:
 
-| agent (seeds 7, 8, 11, 20-30) | successes | mean points | mean SPL |
-|---|---|---|---|
-| classical, `source/nav/` | 10/14 | 6.57 | 0.644 |
-| target-driven RL | – | – | – |
+| agent (seeds 7, 8, 11, 20-30) | successes | mean points | mean SPL | SPL, successes only |
+|---|---|---|---|---|
+| classical, `source/nav/` | 10/14 | 6.57 | 0.644 | – |
+| target-driven RL (Zhu et al.) | 0/42 | 0.00 | 0.986 | 0.000 |
 
-The SPL column is `source/evaluate.py`'s: it credits the SPL of every check-in, hit or miss.
-`evaluate_rl.py` also prints SPL over successes only.
+The SPL column is `source/evaluate.py`'s: it credits the SPL of every check-in, hit or miss, which
+is why a policy that stops at once scores 0.986. `evaluate_rl.py` also prints SPL over successes
+only.
+
+**Why it failed.** The policy did learn something: the shaped return rose from 0.8 to 3.6 and the
+distance left at the end of an episode fell from 3.8 m to 2.4 m (`models/target_policy_log.csv`).
+But it reached only 3% of goals even on its training mazes (4% of the 1-4 m ones, almost none of
+the standard ones), so this is a failure to learn, not to generalise. Three causes:
+
+- **A wrong check-in cost nothing**, while every move cost 0.01. Once progress stalled, the
+  cheapest move was to stop, so episodes ended after about 20 decisions, 2-4 m short.
+- **The +10 that teaches the last metre and the final heading was almost never seen.** The goal
+  must be met within 0.2 m and 20 degrees, and 1-4 m goals were still too far for a random start.
+- **No memory and no idea where the goal is.** Four frames and four goal photos say nothing about
+  a goal around a corner, and every maze is new with similar-looking walls. The paper trained and
+  tested in the same rooms.
+
+### Guided variant (Zhu et al. + goal vector, memory, curriculum)
+
+`train_target.py --variant guided` keeps the network above (the frozen ResNet-50, the Siamese
+layer, fusion) and changes what the first run lacked:
+
+```
+last 4 frames ─┐ Siamese fc 512 ─ fusion fc 512 ─┐
+4 goal photos ─┘                                 ├─ LSTM 512 ─┬─ policy: FORWARD, LEFT, RIGHT, CHECKIN,
+goal vector (6) ─ fc 64 ─────────────────────────┤            │          NUDGE, LEFT_FINE, RIGHT_FINE
+previous action (one-hot) ───────────────────────┘            └─ value
+```
+
+1. **A cost for a wrong check-in:** 1 + 1 per metre off + 0.5 per radian off, so stopping short is
+   no longer free.
+2. **A curriculum from the goal outwards.** Three quarters of the environments start with goals
+   0.3-1 m from the spawn and move out a level (0.6-2, 1-3, 2-5, 3-8, 4-12 m) each time they
+   succeed 60% of the time. The rest always get standard goals, so the log shows real progress.
+3. **The goal vector and memory.** The goal's distance, bearing and arrival heading relative to
+   the robot, an LSTM (recurrent PPO, skrl's `PPO_RNN`) and the previous action. In training the
+   vector comes from the true pose plus localization noise (5 cm and 3 degrees on the goal per
+   episode; 3 cm and 2 degrees on the robot per step). On a real run it comes from the classical
+   agent's tracker (`source/nav`, unchanged): the map built from the exploration data, the goal
+   located from its photos, the robot tracked frame by frame. On maze 7 that vector is within a
+   median 1 cm, 2 degrees in bearing and 3 degrees in goal heading of the true one. So this is a
+   hybrid: classical localization, learned control.
+4. **Fine moves for the finish:** NUDGE (2 ticks, 6 cm) and 10-degree turns, and a stronger
+   heading term within 0.4 m of the goal.
+
+| file | what |
+|---|---|
+| `source/rl/target_env.py` | `GUIDED` (the task), `CURRICULUM`, `goal_vector` |
+| `source/rl/siamese.py` | `GuidedSiameseLSTM` |
+| `source/rl/target_agent.py` | `GuidedTargetAgent`, with `NavTracker` (classical) or `TruthTracker` (upper bound) |
+| `source/rl/evaluate_rl.py` | `--goal-source nav` (default) or `truth` |
+
+The paper's policy is unchanged and still loads `models/target_policy.pt`. The guided policy goes
+to `models/guided_policy.pt`. **Results:** not trained yet (`VARIANT=guided sbatch
+scripts/hpc/train_target.sbatch`, steps in `scripts/hpc/README.md`).
 
 ## What is here
 

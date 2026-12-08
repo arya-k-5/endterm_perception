@@ -144,6 +144,37 @@ copy of the texture pack and renderer about 0.3-0.4 GB (8 workers: about 3 GB). 
 5-7 GB, so a 16 GB card is plenty. Host: about 1.5 GB per worker plus the main process, within
 the 48 GB requested.
 
+**Measured (first run, Dec 2026):** 925 decisions per second with 32 envs, so 20 M decisions
+took 6 h.
+
+### The guided variant
+
+```bash
+VARIANT=guided sbatch scripts/hpc/train_target.sbatch
+```
+
+That adds `--variant guided` (see the main README): an LSTM, the goal vector, fine moves, a cost
+for a wrong check-in and the curriculum. The policy goes to `models/guided_policy.pt`, its log
+to `models/guided_policy_log.csv`. The settings above apply, plus:
+
+| setting | default | meaning |
+|---|---|---|
+| `--sequence-length` | 32 | LSTM training sequences; must divide `--rollouts` and fit the minibatches whole |
+| `--easy-fraction` | 0.75 | share of envs on the curriculum; the rest always get standard 4-12 m goals |
+| `--advance-at` | 0.6 | curriculum envs' success rate (over `--advance-episodes`) that moves them a level out |
+| `--advance-episodes` | 300 | curriculum episodes at a level before it can move |
+| `--max-decisions` | 500 | episode length limit |
+
+The levels are goals at 0.3-1, 0.6-2, 1-3, 2-5, 3-8 and 4-12 m from the spawn. The log's
+`level` column shows where the curriculum is, and a `curriculum: level ...` line marks each
+move. Expect `success_easy` to climb to 0.6 within the first hour or two at level 0. If it
+stays near 0 after 2-3 M decisions, the run is not learning; stop it and say so. Speed should
+be close to the first variant's (the LSTM is small next to ResNet-50), so book 12 h with
+`MINUTES=630` as before. After training, the job evaluates twice: with the goal vector from
+the true pose (`logs/guided_eval_truth_<job>.csv`, the upper bound), then from the classical
+tracker (`logs/guided_eval_nav_<job>.csv`, what a real run gets). The second builds the 14
+mazes' maps first, a few minutes each.
+
 ## 4. Outputs
 
 | path | what |
@@ -169,6 +200,9 @@ Adam's moments start afresh and the step count starts at zero, so give `ENV_STEP
 decisions still to run. Keep a copy first (`cp models/target_policy.pt models/target_policy_<job>.pt`)
 if you want the earlier policy too.
 
+For the guided variant: `VARIANT=guided ENV_STEPS=10000000 sbatch scripts/hpc/train_target.sbatch --resume`.
+It continues from the curriculum level saved in the policy.
+
 ## 6. Bring it home and evaluate locally
 
 ```bash
@@ -177,6 +211,14 @@ rsync -av CLUSTER:vis_nav_player/models/target_policy.pt CLUSTER:vis_nav_player/
 uv sync --group rl
 uv run --group rl source/rl/evaluate_rl.py --policy models/target_policy.pt --repeats 3 --csv models/rl_eval.csv
 uv run --group rl source/rl/target_agent.py --local 11            # watch it drive one maze
+```
+
+The guided policy: copy `models/guided_policy.pt` and its log the same way, then
+
+```bash
+uv run --group rl source/rl/evaluate_rl.py --policy models/guided_policy.pt --goal-source truth
+uv run --group rl source/rl/evaluate_rl.py --policy models/guided_policy.pt              # classical tracker
+uv run --group rl source/rl/target_agent.py --policy models/guided_policy.pt --local 11  # watch it
 ```
 
 The first local run downloads the ResNet-50 weights (98 MB) into `~/.cache/torch`. The encoder
