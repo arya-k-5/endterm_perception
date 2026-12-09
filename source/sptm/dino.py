@@ -73,11 +73,13 @@ class PlaceIndex:
 
 
 def build_index(drives: list[Drive], poses: list[np.ndarray], model, cache_dir: Path | None):
-    """Keyframe descriptors of every drive (keyframes as for closures), cached per drive."""
+    """Keyframe descriptors of every drive (keyframes as for closures), cached per drive (file
+    prefix: the model's ``tag``, "dino" for SALAD)."""
+    tag = getattr(model, "tag", "dino")
     nodes, descs = [], []
     for d, (drive, pd) in enumerate(zip(drives, poses, strict=True)):
         kf = C.keyframes(pd)
-        f = Path(cache_dir) / f"dino_{drive.name}.npz" if cache_dir else None
+        f = Path(cache_dir) / f"{tag}_{drive.name}.npz" if cache_dir else None
         desc = None
         if f is not None and f.exists():
             z = np.load(f)
@@ -96,7 +98,9 @@ def build_index(drives: list[Drive], poses: list[np.ndarray], model, cache_dir: 
     return PlaceIndex(nodes, np.concatenate(descs))
 
 
-def closure_candidates(index: PlaceIndex, poses: list[np.ndarray]) -> list[tuple]:
+def closure_candidates(
+    index: PlaceIndex, poses: list[np.ndarray], min_sim: float = MIN_SIM
+) -> list[tuple]:
     """Keyframe pairs that look alike: each keyframe's CLOSURE_TOP most similar keyframes with
     similarity >= MIN_SIM, in another drive or > MIN_PATH_M along its own."""
     along = {d: C.path_length(p) for d, p in enumerate(poses)}
@@ -109,7 +113,7 @@ def closure_candidates(index: PlaceIndex, poses: list[np.ndarray]) -> list[tuple
             order = np.argsort(-row)
             n = 0
             for j in order[:40]:
-                if row[j] < MIN_SIM or n >= CLOSURE_TOP:
+                if row[j] < min_sim or n >= CLOSURE_TOP:
                     break
                 b = index.nodes[j]
                 if b == a:
@@ -123,12 +127,17 @@ def closure_candidates(index: PlaceIndex, poses: list[np.ndarray]) -> list[tuple
 
 def build_map_dino(data_dir: Path, cache_dir: Path | None, model, jobs: int = 3, rounds: int = 2):
     """As mapping.build_map, with DINO closure candidates added to the pose-proximity ones in
-    every round. Returns the map and its place index."""
+    every round. Returns the map and its place index. ``model`` is SALAD (dino) or AnyLoc: its
+    ``tag`` names the cache files, ``min_sim`` the closure threshold, and ``fit`` (if any) builds
+    its vocabulary from this maze's keyframes first."""
+    tag = getattr(model, "tag", "dino")
     drives = load_drives(data_dir)
     tracks = track_all(drives, cache_dir, jobs)
+    if hasattr(model, "fit"):
+        model.fit(drives, [t.poses for t in tracks], cache_dir)
     index = build_index(drives, [t.poses for t in tracks], model, cache_dir)
     cl_file = (
-        Path(cache_dir) / f"closures_dino_v{TRACK_VERSION}_r{rounds}.npz" if cache_dir else None
+        Path(cache_dir) / f"closures_{tag}_v{TRACK_VERSION}_r{rounds}.npz" if cache_dir else None
     )
     if cl_file is not None and cl_file.exists():
         z = np.load(cl_file)
@@ -141,7 +150,8 @@ def build_map_dino(data_dir: Path, cache_dir: Path | None, model, jobs: int = 3,
         return Map(drives, tracks, closures, posegraph.solve(tracks, closures)), index
     ver = C.Verifier(lambda d, k: drives[d].image(k))
     poses = [t.poses for t in tracks]
-    appearance = closure_candidates(index, poses)  # independent of the poses: computed once
+    # independent of the poses: computed once
+    appearance = closure_candidates(index, poses, getattr(model, "min_sim", MIN_SIM))
     found: dict = {}
     tried: set = set()
     graph = None

@@ -42,6 +42,13 @@ from vis_nav_sdk import run  # noqa: E402
 
 
 class DinoAgent(SfmAgent):
+    PLACE = "dino"
+    """Name of the place-recognition model in the report (subclasses swap the model)."""
+
+    @staticmethod
+    def load_place_model():
+        return dino.load_model()
+
     def __init__(self, data_dir: Path, cache_dir: Path | None = None) -> None:
         # the SfM agent's construction, with DINO's map and goal (SfmAgent.__init__ is not
         # called: it would build the map without DINO first)
@@ -52,7 +59,7 @@ class DinoAgent(SfmAgent):
             if cache_dir
             else self.data_dir.parent.parent / "cache" / self.data_dir.name / cache_name()
         )
-        self.model = dino.load_model()
+        self.model = self.load_place_model()
         self.map, self.index = dino.build_map_dino(self.data_dir, cache, self.model)
         self.walls = wallmap.build(
             self.map.poses, [wallmap.floor_rows_cached(d, cache) for d in self.map.drives]
@@ -85,7 +92,7 @@ class DinoAgent(SfmAgent):
 
     def report(self) -> dict:
         s = super().report()
-        s["features"] = f"{backend()}+dino"
+        s["features"] = f"{backend()}+{self.PLACE}"
         s["dino_closures"] = len(self.map.closures)
         s["dino_goal_extra"] = self.goal_info.extra if self.goal_info else 0
         return s
