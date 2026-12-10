@@ -1,0 +1,375 @@
+% Robot Perception Course Project -- Final Report (research-paper format)
+% Compile with pdfLaTeX (Overleaf default). Figures are in figs/.
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=0.9in]{geometry}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[colorlinks=true,linkcolor=accent,urlcolor=accent,citecolor=accent]{hyperref}
+
+\definecolor{accent}{HTML}{1F4E8C}
+\definecolor{soft}{HTML}{EAF1FB}
+\definecolor{lossred}{HTML}{B8322A}
+
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=4pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{C}{>{\centering\arraybackslash}X}
+\newcommand{\bad}[1]{\textcolor{lossred}{\textbf{#1}}}
+\renewcommand{\arraystretch}{1.15}
+
+\title{\textbf{Visual Navigation Challenge
+\\Robot Perception Fall 2026}}
+\author{ \quad Team 15 \\[4pt]
+Arya (am16454) \quad Kartik (kp3932)}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}p{0.27\textwidth}Y@{}}
+\toprule
+\textbf{Declaration} & \textbf{} \\
+\midrule
+Challenge ID & 8869523a7415 (final challenge) \\
+Selected run ID & \textbf{30f57df78a28} (attempt 1, job 21c238e4-1651-490c-ba6d-e2c73b15046c; SfM + SuperGlue; 10/10; marked * in Table~\ref{tab:results}) \\
+Autonomous or human in the loop & Autonomous \\
+AI tools used & Claude Code (Anthropic Claude): writing and debugging code, running local evaluations, drawing figures, drafting this report. Every number was checked against the local simulator's ground truth or the server's result page. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%=====================================================================
+\section{Introduction}
+
+The robot sees the world through a single forward-facing camera and has to reach a goal in a maze it has never driven through itself. Before the attempt starts we are given the recordings of three earlier exploration drives through the same maze (every frame, along with the action that produced it) and four photos taken at the goal, looking front, left, back and right. The photos were taken from a lower camera than the robot's own. The robot must drive to the goal and declare that it has arrived. A check-in counts only if the robot is close to the goal and facing roughly the right way; full marks also require a short route. Shortness is measured by SPL (success weighted by path length), which compares the number of motion steps we used, turns included, with the shortest possible route. Every motion is noisy, so the robot never moves exactly as commanded.
+
+We started where the course pointed us, with a learned policy, and moved step by step toward geometry. Each failure taught us what the task actually needs. A policy that only sees the last few frames cannot plan around a corner, so it needs memory. A memory made of remembered images cannot tell the robot exactly where it is or which way it faces, so the memory needs to be metric. Once we looked at the maze itself the metric route turned out to be unusually clean. The floor is flat and made of two plain colours, and every wall sits on a regular grid. That means the place where a wall meets the floor, seen in each column of the image, works like a laser range finder: its height in the image tells us how far away the wall is. A map then only has to say, for each edge of the grid, whether a wall is there.
+
+This report describes the agent built on that idea, why each part looks the way it does, and what we learned from the alternatives we tried along the way. We had only three attempts on the real challenge, so we designed every stage to be checkable offline before an attempt was spent.
+\\
+\textbf{NOTE}: references for Table~\ref{tab:functions} are listed in Section~\ref{sec:refs}.
+
+%=====================================================================
+\section{Method}
+
+\subsection{The six functions}
+\begin{table}[H]
+\centering
+\scriptsize
+\begin{tabularx}{\textwidth}{@{}p{1.55cm}YYYY@{}}
+\toprule
+\textbf{Function} & \textbf{Technique} & \textbf{Input $\rightarrow$ output} & \textbf{Key parameter (value)} & \textbf{Why this choice, for this maze} \\
+\midrule
+\textbf{1 Perception} & SuperPoint keypoints matched with SuperGlue (indoor weights), plus a range reading in every image column taken from where the wall meets the floor: depth $Z = f h / (v - v_0)$, with $f$ the focal length, $h$ the camera height and $v - v_0$ the edge's distance below the horizon in pixels & One camera frame $\rightarrow$ keypoints matched to another frame, and a distance to the nearest wall in each image column & Up to 1024 keypoints per frame; camera height 0.212\,m sets the depth scale (0.162\,m for the goal camera) & The floor is flat and two-coloured, so the floor edge is easy to find and gives true distance from a single camera. SuperGlue still finds matches on plain walls where SIFT runs short \\
+\midrule
+\textbf{2 Localization} & Offline: frame-to-frame motion estimated by aligning the wall pixels of consecutive images, checked against the recorded action. Online: the same dead reckoning, corrected by fitting each frame's range reading to the wall map & Consecutive frames and actions (offline), or the current frame and the last command (online) $\rightarrow$ position and heading & A correction from the wall map is accepted only if the reading fits well and moves the estimate by at most 8\,cm or $6^\circ$; a revisit is accepted only with at least 30 verified matches & Motion is noisy, so dead reckoning drifts. The walls never move, so comparing what the camera sees with the wall map keeps pulling the estimate back \\
+\midrule
+\textbf{3 Environment representation} & A pose graph that ties the three drives together through places they revisit, solved with robust weights so a wrong link cannot bend the map; then a grid map in which every frame votes on which walls exist & Three drive tracks and their revisits $\rightarrow$ one consistent trajectory, and every grid edge marked open or wall & A new keyframe after every 10\,cm or 0.3\,rad of motion; a wall corner counts as solid after 40 consistent sightings & Walls sit on a fixed grid, so the map only has to answer ``wall or no wall'' for each grid edge. That question is easy to vote on, easy to check, and easy to plan on \\
+\midrule
+\textbf{4 Goal localization} & Build a $360^\circ$ range reading from the four goal photos, slide it over the wall map at every position and heading, score each with a sensor model that expects some range noise, then confirm the best candidate by comparing images & The four goal photos and the wall map $\rightarrow$ goal position and heading & Expected range noise of 3\,cm plus 6\,\% of the distance; the best candidate must beat the runner-up by 30\,\% or the result is treated as ambiguous & The goal photos come from a lower camera, so they look different from the exploration frames. The distance to each wall, though, is the same from any height \\
+\midrule
+\textbf{5 Planning and control} & Shortest path over grid cells and headings, where a turn costs steps just like driving forward; then a controller that turns to face the next waypoint and drives toward it & Wall map, start and goal $\rightarrow$ a list of waypoints $\rightarrow$ forward, left and right commands & One motion step is 3\,cm forward or 0.06\,rad of turn; at most 5 steps per command; the robot turns first if it is more than 0.05\,rad off course & The score counts every step, turns included. A planner that charges for turns the way the scorer does avoids routes that zig-zag \\
+\midrule
+\textbf{6 Check-in decision} & Once the robot reaches the final waypoint it commits to having arrived, then only corrects its heading before checking in & Current position and heading, and the goal $\rightarrow$ check in, or turn a little more & The heading must be within $4^\circ$ of the goal heading before checking in & A check-in counts only if both position and heading are right. Committing to the position first stops small corrections from sending the robot wandering away again \\
+\bottomrule
+\end{tabularx}
+\caption{The six functions. The code location of each is in Section~\ref{app:code}.}
+\label{tab:functions}
+\end{table}
+
+\subsection{Overview}
+The work splits into two parts (Figure~\ref{fig:pipeline}). Everything expensive happens before the attempt: tracking the drives, finding revisits, building the map, finding the goal and planning the route. All of it is cached, so we can inspect the map and the planned route before deciding to spend an attempt. During the attempt the robot does very little. After each move it updates its estimate of where it is, corrects that estimate against the walls it can see, and decides the next command.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  stage/.style={draw=gray!70, rounded corners=3pt, align=left, text width=2.45cm, minimum height=1.55cm, inner sep=4pt},
+  main/.style={stage, draw=accent, line width=1pt, fill=soft},
+  onl/.style={stage, text width=3.05cm},
+  arr/.style={-{Stealth[length=2mm]}, gray!70, line width=0.7pt},
+  node distance=0.32cm]
+\node[font=\footnotesize\itshape, text=gray, anchor=west] (offl) at (0,0.6) {Offline, before the attempt};
+\node[stage, anchor=north west] (a) at (0,0.3) {\textbf{Drive tracks}\\how the robot moved between frames};
+\node[stage, right=of a] (b) {\textbf{Revisits}\\places seen twice, checked by geometry};
+\node[stage, right=of b] (c) {\textbf{Pose graph}\\all drives fused, bad links ignored};
+\node[main, right=of c] (d) {\textbf{Wall map}\\every frame votes on which walls exist};
+\node[stage, right=of d] (e) {\textbf{Goal and route}\\goal views matched to the map};
+\draw[arr] (a) -- (b); \draw[arr] (b) -- (c); \draw[arr] (c) -- (d); \draw[arr] (d) -- (e);
+
+\node[font=\footnotesize\itshape, text=gray, anchor=west] (onl) at (0,-2.35) {Online, after every move};
+\node[onl, anchor=north west] (f) at (0,-2.65) {\textbf{Frame in}\\a new image after each command};
+\node[onl, right=0.45cm of f] (g) {\textbf{Localise}\\dead reckoning, corrected by the walls in view};
+\node[onl, right=0.45cm of g] (h) {\textbf{Control}\\turn toward the next waypoint, then drive};
+\node[onl, right=0.45cm of h] (i) {\textbf{Check in}\\at the goal and facing the right way};
+\draw[arr] (f) -- (g); \draw[arr] (g) -- (h); \draw[arr] (h) -- (i);
+\draw[arr] (e.south) |- ++(0,-0.45) -| node[pos=0.25, above, text=gray] {wall map + route} (g.north);
+\draw[arr] (h.south) -- ++(0,-0.4) -| node[pos=0.25, below, text=gray] {repeat until the last waypoint} (f.south);
+\end{tikzpicture}
+\caption{The pipeline. The offline stages build one metric wall map and a route; online, the robot only localises against that map and follows the route.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{What the map and a run look like}
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.52\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figs/fig1_final_map.png}
+\caption{Final challenge map (SfM + SuperGlue).}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.42\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figs/fig2_run_maze7.png}
+\caption{A drive on local maze 7.}
+\end{subfigure}
+\caption{(a) The final challenge map, built before the attempt. The three drives (coloured) lie on top of each other everywhere they overlap, which is what tells us the map is consistent; purple lines are a sample of the verified revisits, black lines the walls, and red the planned route to the goal. (b) A full run on a local maze, where the simulator's true position is available for checking. The estimated path stays on top of the true one from start to goal, so the online corrections against the wall map are doing their job.}
+\label{fig:mapandrun}
+\end{figure}
+
+%=====================================================================
+\section{Experiments and ablations}
+
+We tested everything in the course simulator, which uses the same motion noise and the same scoring as the challenge server. The main test set was 14 mazes we never tuned on. We also tried larger mazes and recordings with a different number of motion steps per frame, because the final maze was announced as larger and recorded more coarsely than the practice mazes. The simulator's true positions were read only by our evaluation scripts, never by the agent.
+
+\subsection{Approaches we compared}
+Our approaches came in a sequence, and each one was a response to what the previous one could not do. Reinforcement learning came first because it promised a single general solution. It taught us that the robot needs memory. The topological agent (SPTM) gave it memory as a graph of remembered images. It taught us that an image graph cannot say exactly where the robot is or which way it faces, which costs both the check-in and the route length. Our first metric agent showed that a map could work but was built on fragile assumptions. The final pipeline kept the metric idea and rebuilt each part around the structure of the maze.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\begin{tabularx}{\textwidth}{@{}p{2.3cm}YYY@{}}
+\toprule
+\textbf{Approach} & \textbf{Idea} & \textbf{Result} & \textbf{Kept or dropped, and why} \\
+\midrule
+\textbf{Target-driven RL} (Zhu et al.) + PPO & A network sees the last four frames and the goal photos and picks the next action; trained by trial and error on many mazes & 0/42 goals on held-out mazes; 3\,\% of training goals & Dropped. With no memory it cannot plan around corners, and since a wrong check-in cost nothing it learned to stop short. A version with memory was built but not deployed (\S\ref{sec:rl}) \\
+\textbf{SPTM} (topological) & A graph of exploration frames; find the frame that matches the goal and replay the drive that leads there & Best: 6/14, SPL 0.084 & Dropped. Replaying old drives inherits all their detours, and without a metric position the final approach and heading were guesswork \\
+\textbf{Classical agent A} & A first metric map with goal localisation and grid planning & 10/14, SPL 0.644 & Superseded. It assumed a fixed recording rate and could not find a route on the practice data \\
+\textbf{SfM + SIFT} (V1) & Our metric pipeline (\S2) with SIFT features & 14/14, SPL 0.985; server 8/10 & Kept as the baseline for the feature comparison \\
+\textbf{SfM + SuperGlue} (V2) * & SIFT replaced by SuperPoint + SuperGlue & 14/14, SPL 0.973; server 10/10 & Selected. Most reliable on the real challenge \\
+\textbf{V2 + DINOv2/SALAD; V2 + AnyLoc} & Learned whole-image place recognition suggests extra revisits and helps choose between similar-looking goal candidates & SALAD: same map as V2, server 9/10. AnyLoc: map broken & Dropped. Geometry already found the revisits that mattered, and the untrained AnyLoc confused look-alike corridors \\
+\bottomrule
+\end{tabularx}
+\caption{The approaches, in the order we tried them. Scores are on the 14 local test mazes unless marked ``server''.}
+\label{tab:approaches}
+\end{table}
+
+\noindent\fcolorbox{accent}{soft}{\parbox{\dimexpr\textwidth-2\fboxsep-2\fboxrule}{\small
+\textbf{Our own idea.} Treat the floor line as a range sensor, and find the goal by matching ranges instead of matching images. The goal photos come from a different camera height, so they never look quite like the exploration frames, but the distance to each surrounding wall is the same from any height. Matching that ring of distances against the wall map turned out to be both more accurate and more trustworthy than matching appearance.}}
+
+\paragraph{Why we tried SuperGlue when SIFT already solved every local maze.} The final maze was going to be much larger and recorded more coarsely, so consecutive frames would be further apart and the walls would be seen from more varied angles. Those are exactly the conditions where SIFT's matches on plain, repetitive walls get thin. We wanted a matcher with more headroom before we needed it. The surprise was that SuperGlue first made things worse. Because it finds more matches, it also produced confident false revisits between similar-looking places, and one of them bent a map. Raising the evidence a revisit needs before we accept it fixed this. The lesson stuck with us: a stronger matcher has to be paired with stricter checking.
+
+\paragraph{Why we tried place recognition.} Two remaining failures looked like they needed a sense of ``what this place looks like overall'': a goal placed in a corner that looked like another corner, and revisits that geometry might miss. We expected whole-image descriptors to help with both. They did not. The trained model (SALAD) left the map exactly as it was, which told us geometry had already found every revisit that mattered. The training-free one (AnyLoc) actively hurt, because in a maze built from repeated corridors, ``looks similar'' is often wrong.
+
+\subsection{The same mazes, every variant}
+\begin{table}[H]
+\centering
+\scriptsize
+\begin{tabularx}{\textwidth}{@{}p{3.6cm}CCCCC@{}}
+\toprule
+\textbf{Maze} (local simulator unless noted) & \textbf{SfM + SIFT} & \textbf{SfM + SuperGlue} & \textbf{SuperGlue + SALAD} & \textbf{SIFT + AnyLoc} & \textbf{SuperGlue + AnyLoc} \\
+\midrule
+$31\times31$, 14 mazes: reached, mean points, SPL & 14/14, 10.00, 0.985 & 14/14, 9.93, 0.973 & -- & -- & -- \\
+$31\times31$ maze 7: points / SPL / steps (shortest route 841) & 10 / 0.987 / 852 & 10 / 0.972 / 865 & -- & 10 / 0.987 / 852 & 10 / 0.972 / 865 \\
+$31\times31$ maze 8: points / SPL (shortest route 650) & 10 / 0.979 & \bad{9 / 0.856} & -- & -- & -- \\
+$41\times41$ mazes 1, 2, 3: points & 9, 10, 10 & 9, 10, 10 & 9, 10, 10 & -- & -- \\
+$41\times41$ mazes 4, 5, 6: points & \bad{0}, 10, 10 & \bad{0}, 10, 10 & -- & -- & -- \\
+$41\times41$ mazes 7, 8, 9: points & 10, \bad{0}, 10 & not finished & -- & -- & -- \\
+The two $99\times99$ mazes, 5 steps per frame: points / SPL & 10, 10 / 0.976 & -- & -- & -- & -- \\
+$61\times61$ maze 7, 2 steps per frame: points / SPL & 10 / 0.974 & -- & -- & -- & -- \\
+\midrule
+\textbf{Final maze, server:} score / steps / SPL & \bad{8 / 1,129 / 0.84} & \textbf{10 / 970 / 0.97 *} & \bad{9 / 1,014 / 0.93} & -- & not run \\
+\textbf{Final maze, offline:} goal $(x, y, \theta)$ / planned steps & (6.60, 4.40, $173^\circ$) / 943 & (6.60, 4.40, $173^\circ$) / 943 & (6.60, 4.40, $173^\circ$) / 943 & -- & \bad{(6.60, 4.00, $173^\circ$) / 1,720} \\
+\bottomrule
+\end{tabularx}
+\caption{Every variant on the same mazes. -- means not run: server attempts were limited and large-maze builds are slow, so we ran a variant only where it could change a conclusion. Red marks a lost point or a wrong map.}
+\label{tab:ablation}
+\end{table}
+
+The table's most useful row is the last one. Every variant except AnyLoc built the same map of the final maze and planned the same route, so the differences between our three server runs come entirely from how well each one drove, not from what it knew. Two failures are shared by both feature types, which points to the parts that do not depend on features at all: goal matching when two corners look alike, and the rule that decides when a wall corner is solid. Place recognition fixed neither.
+
+\subsection{Step-by-step increments of the SfM agent}
+\begin{table}[H]
+\centering
+\scriptsize
+\begin{tabularx}{\textwidth}{@{}rp{4.2cm}Yp{3.3cm}@{}}
+\toprule
+\textbf{\#} & \textbf{Change} & \textbf{Why we made it} & \textbf{Effect on the 14 test mazes} \\
+\midrule
+1 & Camera model and metric motion tracking & Nothing else works until we can measure motion in metres & Drive tracks in metres \\
+2 & Align wall pixels directly instead of relying on keypoints & Plain walls give too few keypoints; whole-image alignment still works there & Tracks survive blank walls \\
+3 & Revisits and a robust pose graph & Each drive drifts on its own; places seen twice tie them together & All frames agree to within a few cm \\
+4 & Grid wall map & The maze is a grid, so the map can be exact rather than approximate & Large mazes mapped without error \\
+5 & Goal from range matching, and a planner that pays for turns & First complete agent, end to end & 11/14, SPL 0.772 \\
+6 & Online localisation against the wall map & Runs were drifting off the planned route & 13/14, SPL 0.914 \\
+7 & Confirm the goal by comparing images close to it & One goal was placed in a look-alike spot & 14/14, SPL 0.982 \\
+8 & Work out the recording rate; commit once at the goal & The final data might be recorded differently; one run checked in facing the wrong way & 14/14, SPL 0.985 \\
+9 & SuperPoint + SuperGlue replace SIFT & More headroom for the larger, coarser final maze & \bad{12/14: two new failures} \\
+10 & Demand more evidence before accepting a revisit & More matches had brought more false revisits & 14/14, SPL 0.973; server 10/10 \\
+11 & Learned place recognition (SALAD, then AnyLoc) & To break look-alike ties and find missed revisits & SALAD: no change; AnyLoc bent the map \\
+\bottomrule
+\end{tabularx}
+\caption{Every increment, in order, with the reason behind it. Steps 1--4 were judged by how well the map matched the simulator's true layout; steps 5 onward by score on the same 14 mazes.}
+\label{tab:increments}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figs/fig3_increments.png}
+\caption{Score after each step on the 14 local test mazes. The biggest jump comes from step 6, when the robot started correcting itself against the map during the run. Step 9 shows the one time a change made things worse before it made them better.}
+\label{fig:increments}
+\end{figure}
+
+\subsection{Learning to navigate with reinforcement learning}
+\label{sec:rl}
+Before building any map we tried to learn navigation end to end, following Zhu et al. A pretrained image network looks at the last four frames and the four goal photos, and a policy trained with PPO picks the next action, rewarded for getting closer to the goal. We trained it on a GPU for several hours across hundreds of mazes, keeping the test mazes aside.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{figs/fig4_rl_training.png}
+\caption{The RL training log. The reward keeps rising and the robot ends episodes a little closer to the goal, so the policy is learning something. But it almost never reaches a goal, and on unseen mazes it never did: it learned to approach, not to arrive.}
+\label{fig:rl}
+\end{figure}
+
+The curves explain the failure better than the final number does. The policy improved at what the reward measured, getting closer, but never learned to arrive. We see two reasons. First, it has no memory: a goal around a corner is simply not in the last four frames, so there is nothing to steer by. Second, a wrong check-in cost nothing, so stopping early near the goal was a safe habit.
+
+We then built a second version to address both. It adds memory through an LSTM, gives the policy the direction to the goal from our metric localiser, charges a cost for a wrong check-in, and starts training on goals very close by before moving them further away. It is implemented and unit-tested, but never reached the server: with three attempts we chose to spend them on the agent we could verify offline. A natural next step is to give the policy our SPTM graph as its memory, so it plans over remembered places instead of having to learn the maze from scratch.
+
+%=====================================================================
+\section{Results and failure analysis}
+
+\subsection{Final challenge results}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+\textbf{Run ID} & \textbf{Agent} & \textbf{Score /10} & \textbf{Steps} & \textbf{Distance (m)} & \textbf{Heading ($^\circ$)} & \textbf{SPL} \\
+\midrule
+\textbf{* 30f57df78a28} & attempt 1, SfM + SuperGlue & 10 & 970 & 0.0102 & 2.9 & 0.97 \\
+15bc28ea2863 & attempt 2, SfM + SIFT & 8 & 1,129 & 0.0238 & 2.7 & 0.84 \\
+5fccaee9c19b & attempt 3, SuperGlue + DINOv2/SALAD & 9 & 1,014 & 0.0163 & 3.7 & 0.93 \\
+\bottomrule
+\end{tabular}
+\caption{Every server run; * marks the selected run. Points are split as distance + heading + SPL: $3+3+4$, $3+3+2$ and $3+3+3$.}
+\label{tab:results}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figs/fig5_final_steps.png}
+\caption{Steps used on the final maze. All three agents planned the same route before the attempt (dashed line); everything beyond it was added while driving.}
+\label{fig:steps}
+\end{figure}
+
+\paragraph{Failure analysis: the route length, not the accuracy.}
+All three runs ended within a few centimetres and a few degrees of the goal, well inside the full-score limits. What separated them was the number of steps. Because all three agents built the same map and planned the same route, the extra steps cannot come from the plan; they were added while driving. The server's own shortest route, which we can back out from each run's SPL, comes to about the same length as our plan every time. That supports this reading.
+
+During the drive, the only part that depends on the feature matcher is the online localiser, which uses it for dead reckoning between wall-map corrections. SIFT's motion estimates on plain walls are noisier, so its estimate drifts further between corrections. Each larger correction makes the controller turn to recover, and those recovery turns are steps. This is our best explanation for why the SIFT run is the longest. The two SuperGlue runs also differ from each other, which tells us part of the extra length is simply run-to-run luck in the motion noise.
+
+The fix we would make is to stop correcting for small disagreements: trust dead reckoning when the wall map disagrees only slightly, and correct only when the gap is clearly real. We would also log every pose and command during a run. The server shows no playback, so we had to reason about these runs from their totals alone.
+
+\subsection{What the ablations show}
+\label{sec:ablations}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\textwidth]{figs/fig6_anyloc_map.png}
+\caption{The final maze rebuilt with AnyLoc revisits. Compared with Figure~\ref{fig:mapandrun}a, one row of cells has collapsed into its neighbour, so the start appears one cell lower and the route takes a long detour.}
+\label{fig:anyloc}
+\end{figure}
+
+\paragraph{AnyLoc folded the map.} AnyLoc describes a whole image with a general-purpose network that was never trained on mazes. In a maze made of repeated corridors, many different places produce nearly the same description, so it proposed revisits between places that only looked alike. One of these joined two places a single cell apart, and it was consistent enough with the local geometry to pass our checks. The pose graph did what it is designed to do and pulled the two places together, which collapsed a whole row of the map (Figure~\ref{fig:anyloc}). The trained SALAD model, by contrast, left the map unchanged. A revisit that would shift large parts of the map by exactly one grid cell is suspicious in itself; we would accept one only when independent revisits agree.
+
+\paragraph{A goal in a look-alike corner.} On one larger local maze, both feature types placed the goal in the wrong corner. The ring of distances seen from the true goal fits another corner of the maze almost as well. Our method already measures how close the runner-up is, so the fix is to act on that signal: when two candidates are nearly tied, look again with more evidence rather than commit to the first.
+
+\paragraph{A wall corner read as open.} On another maze the map left out a real wall corner, so the planner saw a gap that was not there. The corner had been seen almost, but not quite, often enough to pass a fixed threshold. A better rule would use the share of sightings that see the corner, rather than a fixed count, so that rarely viewed corners are not penalised.
+
+%=====================================================================
+\section{Conclusion}
+A metric map built from a single camera solved the final challenge with full marks. The deciding idea was to stop treating the camera as a source of appearance and use it as a range sensor. The floor line gives distance, a robust pose graph merges the drives, and one grid map serves both goal finding and planning. Because every stage could be checked before an attempt, we went into the challenge already knowing where the goal was and how we would get there.
+
+The comparisons taught us as much as the final score. The learned matcher mattered during the drive, not in the map. Learned place recognition added nothing in a world where geometry already finds the revisits, and without training on the domain it did harm. End-to-end learning failed for a reason we could name, the lack of memory and of any cost for a wrong check-in, and we have a concrete plan to fix both.
+
+For next steps, we would make the online localiser less eager to correct small disagreements, record every run, and test the memory-based policy on top of the metric map instead of as a replacement for it.
+
+\section{References, with the function (1--6, Table~\ref{tab:functions}) each is used in}
+\label{sec:refs}
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}Yr@{}}
+\toprule
+\textbf{Paper, tool or library} & \textbf{Function} \\
+\midrule
+Hartley \& Zisserman, \emph{Multiple View Geometry}: pinhole model, floor-plane depth & 1, 2 \\
+DeTone et al.\ 2018, SuperPoint: keypoints and descriptors & 1, 2 \\
+Sarlin et al.\ 2020, SuperGlue: matching (Magic Leap code, indoor weights) & 1, 2, 3 \\
+Lowe 2004, SIFT, via OpenCV: ablation baseline & 1, 2, 3 \\
+Fischler \& Bolles 1981, RANSAC: relative pose, closure check & 2, 3 \\
+Engel et al.\ 2018, Direct Sparse Odometry: photometric alignment & 2 \\
+Grisetti et al.\ 2010, a tutorial on graph-based SLAM: pose graph & 3 \\
+Yang et al.\ 2020, Graduated Non-Convexity: robust closures & 3 \\
+Thrun, Burgard \& Fox, \emph{Probabilistic Robotics}: beam model, grid voting & 3, 4 \\
+Oquab et al.\ 2023, DINOv2; Izquierdo \& Civera 2024, SALAD: place recognition variant & 3, 4 \\
+Keetha et al.\ 2023, AnyLoc: training-free place recognition variant & 3, 4 \\
+Dijkstra 1959: shortest paths for the step-cost planner & 5 \\
+Savinov et al.\ 2018, SPTM: topological approach we tried & 3, 5 \\
+Zhu et al.\ 2017, target-driven RL; Schulman et al.\ 2017, PPO: RL approach & 5, 6 \\
+OpenCV, NumPy/SciPy, PyTorch; the course vis\_nav SDK and simulator & 1--6 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%=====================================================================
+
+\section{Code map}
+\label{app:code}
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}p{4.2cm}Y@{}}
+\toprule
+\textbf{Function} & \textbf{File : function} \\
+\midrule
+1 Perception & \texttt{source/sptm/superglue.py : SuperGlueMatcher.features, .match}; \texttt{source/sptm/geometry.py : range\_scan} \\
+2 Localization & \texttt{source/sptm/trajectory.py : track\_drive} (offline); \texttt{source/sptm/localiser.py : Localiser.update} (online) \\
+3 Environment representation & \texttt{source/sptm/posegraph.py : solve}; \texttt{source/sptm/wallmap.py : build} \\
+4 Goal localization & \texttt{source/sptm/goal.py : localise} \\
+5 Planning and control & \texttt{source/sptm/planner.py : plan}; \texttt{source/sptm/controller.py : Controller.decide} \\
+6 Check-in decision & \texttt{source/sptm/controller.py : Controller.\_final} (called by \texttt{Controller.decide}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Entry point: \texttt{source/sptm\_agent\_superglue.py} $\rightarrow$ \texttt{SfmAgent.act} (\texttt{source/sptm\_agent.py}). Variants: \texttt{sptm\_agent.py} (SIFT), \texttt{sptm\_agent\_dino.py}, \texttt{sptm\_agent\_sift\_dino.py}, \texttt{sptm\_agent\_anyloc.py}, \texttt{sptm\_agent\_sift\_anyloc.py}.
+
+\section{Disclosure}
+\textbf{Note}: Not all code used to generate the results in this report is in the .zip. Please refer to the GitHub repository, each variant is saved in a separate branch (\url{https://github.com/arya-k-5/endterm_perception.git}).
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}p{5cm}Y@{}}
+\toprule
+\textbf{Question} & \textbf{Answer} \\
+\midrule
+Steps done by a person (goal, route, driving, check-in) & None. A person only starts the program and answers the attempt prompt. \\
+A person must be present during the run & No. \\
+Weights or data outside the submitted zip & Yes: SuperPoint + SuperGlue indoor weights (Magic Leap, \texttt{third\_party/SuperGlue}; the licence forbids redistribution); exploration data downloaded from the server at run time. Variants only: DINOv2 ViT-S/14 weights; the team's SALAD checkpoint \texttt{models/place\_salad\_best.pt}. \\
+Files not submitted & Magic Leap SuperGlue code (\texttt{models/superpoint.py}, \texttt{models/superglue.py}) and weights; \texttt{.env} (API key); \texttt{data/} and \texttt{cache/} (rebuilt at run time). \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\end{document}
